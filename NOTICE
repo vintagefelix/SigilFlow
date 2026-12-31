@@ -1,0 +1,14 @@
+SigilFlow
+Copyright 2026 Felix Wu
+
+This product includes software developed by Felix Wu as part of the SigilFlow
+project: a flowchart-controlled business workflow engine with a decentralized
+Go data plane and an optional Linux eBPF L4 guard.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use this product except in compliance with the License. You may obtain a copy
+of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+See the LICENSE file shipped with this distribution for the full license text.

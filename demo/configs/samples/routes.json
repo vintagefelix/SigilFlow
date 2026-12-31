@@ -1,0 +1,20 @@
+[
+  {
+    "tag": "order-created",
+    "targets": [
+      {
+        "service": "order-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 90
+      },
+      {
+        "service": "order-canary.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 10
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  }
+]

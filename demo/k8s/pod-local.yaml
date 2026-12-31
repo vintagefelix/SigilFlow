@@ -1,0 +1,150 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-routes
+data:
+  routes.json: |
+    [
+      {
+        "tag": "info",
+        "targets": [
+          {
+            "service": "info-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "infoInfo",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-suggestion",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/assessSuggestion"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "decision",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/fuseDecision"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-info",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/publishInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "assessment"
+              }
+            ]
+          },
+          {
+            "service": "branch-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/distributeInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "distribution"
+              }
+            ]
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      }
+    ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: order-app
+  template:
+    metadata:
+      labels:
+        app: order-app
+    spec:
+      containers:
+      # Business container: in a real project this calls localhost:10000/output/{tag}
+      - name: app
+        image: hashicorp/http-echo:1.0
+        args:
+        - -listen=:8080
+        - -text=order-app
+        ports:
+        - containerPort: 8080
+
+      # Pod-local Go L7 router: serves /output/{tag} on :10000 and reports hops
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        command: ["/flow-agent"]
+        args:
+        - -routes=/etc/flow/routes.json
+        - -proxy=:10000
+        - -collector=127.0.0.1:18081
+        - -sink=kafka
+        - -kafka-brokers=kafka-0:9092,kafka-1:9092
+        - -kafka-topic=flow-trace-events
+        - -pod=order-app
+        - -poll=3s
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+
+      volumes:
+      - name: routes
+        configMap:
+          name: flow-routes

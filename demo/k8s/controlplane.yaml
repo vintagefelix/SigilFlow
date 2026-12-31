@@ -1,0 +1,165 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flow-routes-seed
+data:
+  routes.json: |
+    [
+      {
+        "tag": "info",
+        "targets": [
+          {
+            "service": "info-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "infoInfo",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-suggestion",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/assessSuggestion"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "decision",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/fuseDecision"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-info",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/publishInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "assessment"
+              }
+            ]
+          },
+          {
+            "service": "branch-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/distributeInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "distribution"
+              }
+            ]
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      }
+    ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sigilflow-controlplane
+  labels:
+    app: sigilflow-controlplane
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sigilflow-controlplane
+  template:
+    metadata:
+      labels:
+        app: sigilflow-controlplane
+    spec:
+      initContainers:
+      - name: seed-routes
+        image: busybox:1.36
+        command: ["sh", "-c", "cp /seed/routes.json /data/routes.json"]
+        volumeMounts:
+        - name: seed
+          mountPath: /seed
+        - name: data
+          mountPath: /data
+      containers:
+      - name: controlplane
+        image: sigilflow:1.4.8
+        args:
+        - -rest=:18080
+        - -store=/data/routes.json
+        ports:
+        - name: rest
+          containerPort: 18080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 18080
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: seed
+        configMap:
+          name: flow-routes-seed
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sigilflow-controlplane
+spec:
+  selector:
+    app: sigilflow-controlplane
+  ports:
+  - name: rest
+    port: 18080
+    targetPort: 18080

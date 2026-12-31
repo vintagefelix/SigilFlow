@@ -1,0 +1,282 @@
+<!doctype html>
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<title>Resume Control · SigilFlow</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --panel: #ffffff; --text: #1f2937; --muted: #6b7280;
+    --border: #e5e7eb; --soft: #f9fafb; --primary: #2563eb; --primary-dark: #1d4ed8;
+    --completed: #10b981; --running: #f59e0b; --failed: #ef4444;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.04);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--panel);
+    color: var(--text); border-radius: 8px; padding: 7px 12px; }
+  button:hover:not(:disabled) { border-color: #c7d2fe; color: var(--primary); }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); color: #fff; }
+  .intro { background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+    box-shadow: var(--shadow); padding: 16px 18px; margin-bottom: 16px; }
+  .intro h2 { margin: 0 0 6px; font-size: 16px; }
+  .intro p { margin: 0; color: var(--muted); font-size: 13px; }
+  .intro code { background: var(--soft); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+    box-shadow: var(--shadow); padding: 14px 16px; }
+  .stat .n { font-size: 24px; font-weight: 700; line-height: 1.2; }
+  .stat .l { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+  .stat.pending .n { color: var(--running); }
+  .stat.failed .n { color: var(--failed); }
+  .stat.claimed .n { color: var(--primary); }
+  .stat.completed .n { color: var(--completed); }
+  .stat.cancelled .n { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: minmax(320px, 34%) 1fr; gap: 16px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow); overflow: hidden; }
+  .panel-head { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+  .panel-head h2 { margin: 0; font-size: 15px; }
+  .panel-head .spacer { margin-left: auto; }
+  .hint { padding: 10px 16px; color: var(--muted); font-size: 12px; background: var(--soft); border-bottom: 1px solid var(--border); }
+  .svc { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--border); }
+  .svc:last-child { border-bottom: 0; }
+  .svc .name { flex: 1; min-width: 0; }
+  .svc .name b { display: block; font-size: 13px; }
+  .svc .name span { color: var(--muted); font-size: 11px; }
+  .badge { font-size: 10.5px; padding: 2px 8px; border-radius: 20px; font-weight: 600; white-space: nowrap; }
+  .badge.on { color: #047857; background: #d1fae5; }
+  .badge.off { color: #6b7280; background: #f3f4f6; }
+  .badge.err { color: #b91c1c; background: #fee2e2; }
+  input[type=checkbox] { accent-color: var(--primary); width: 16px; height: 16px; cursor: pointer; }
+  .tbl-wrap { overflow: auto; max-height: 620px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--soft); color: var(--muted); font-weight: 600; z-index: 1; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #f8fafc; }
+  .st { font-size: 10.5px; padding: 2px 7px; border-radius: 20px; font-weight: 600; }
+  .st.pending { color: #92400e; background: #fef3c7; }
+  .st.failed { color: #b91c1c; background: #fee2e2; }
+  .st.claimed { color: #1d4ed8; background: #dbeafe; }
+  .st.completed { color: #047857; background: #d1fae5; }
+  .detail { background: var(--soft); border-bottom: 1px solid var(--border); padding: 12px 16px; white-space: normal; }
+  .detail h4 { margin: 8px 0 4px; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .detail pre { margin: 0; background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px 12px;
+    font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: auto; max-height: 260px; }
+  .empty { padding: 36px 16px; text-align: center; color: var(--muted); }
+  .status { font-size: 12px; color: var(--muted); padding: 10px 16px; }
+  .status.ok { color: var(--completed); }
+  .status.err { color: var(--failed); }
+  @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(3, 1fr); } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">S</div>
+    <div class="brand">
+      <h1>SigilFlow</h1>
+      <p>Durable resume work log</p>
+    </div>
+    <nav class="nav"><a href="index.html">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html">Test Launch</a><a href="ops.html">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html">Flow Configuration</a><a href="resume.html" class="on">Resume Control</a></div></div></nav>
+    <div class="top-actions">
+      <span class="conn"><i class="dot" id="connDot"></i><span id="connText">Connecting…</span></span>
+      <button id="refreshBtn">Refresh</button>
+    </div>
+  </header>
+
+  <section class="intro">
+    <h2>Durable work log and crash resume</h2>
+    <p>Every hop's full request headers, body, task id, span id and parent span id are written synchronously to
+      PostgreSQL table <code>flow_calls</code> on a PVC. When service B is down, the call stays
+      <code>pending/failed</code>; after restart B polls <code>GET /api/v1/pending-tasks?service=B</code>,
+      claims and replays it. Replay is opt-in per service via its own Nacos config.</p>
+  </section>
+
+  <section class="stats">
+    <div class="stat"><div class="n" id="sTotal">—</div><div class="l">Total calls</div></div>
+    <div class="stat pending"><div class="n" id="sPending">—</div><div class="l">Pending</div></div>
+    <div class="stat failed"><div class="n" id="sFailed">—</div><div class="l">Failed</div></div>
+    <div class="stat claimed"><div class="n" id="sClaimed">—</div><div class="l">Claimed</div></div>
+    <div class="stat completed"><div class="n" id="sCompleted">—</div><div class="l">Completed</div></div>
+    <div class="stat cancelled"><div class="n" id="sCancelled">—</div><div class="l">Cancelled</div></div>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <div class="panel-head"><h2>Per-service replay policy</h2><span class="spacer"></span><button id="policyReloadBtn">Reload</button></div>
+      <div class="hint">Each toggle edits <code>resume.enabled</code> in that service's own Nacos config (for example <code>fusion</code>). Disabled services never pull unfinished work.</div>
+      <div id="services"></div>
+      <div class="status" id="policyStatus">Loading…</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>flow_calls table</h2><span class="spacer"></span><span class="mono" id="rowCount" style="color:var(--muted);font-size:12px"></span></div>
+      <div class="hint">Click a row to expand the complete headers and body stored for that call.</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Created (UTC)</th><th>Task id</th><th>Span id</th><th>Tag</th><th>Source → Target</th><th>Status</th><th>HTTP</th><th>Attempts</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="status" id="rowStatus">Loading…</div>
+    </section>
+  </div>
+</div>
+
+<script>
+"use strict";
+const SERVICES = [
+  { key: "listen",                    service: "listen-service" },
+  { key: "info",               service: "info-service" },
+  { key: "algorithm",                 service: "algorithm-service" },
+  { key: "review",                    service: "review-service" },
+  { key: "fusion",                    service: "fusion-service" },
+  { key: "info-assessment",    service: "info-assessment-service" },
+  { key: "dispatch",                  service: "dispatch-service" },
+  { key: "branch",                    service: "branch-service" }
+];
+const $ = id => document.getElementById(id);
+let expanded = "";
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function pretty(v) { try { return JSON.stringify(v, null, 2); } catch (e) { return String(v); } }
+function fmtTime(s) { return s ? String(s).replace("T", " ").replace(/\..+/, "").replace("Z", "") : ""; }
+
+async function loadStats() {
+  try {
+    const r = await fetch("/api/v1/pg/stats", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    $("sTotal").textContent = d.total;
+    $("sPending").textContent = d.pending;
+    $("sFailed").textContent = d.failed;
+    $("sClaimed").textContent = d.claimed;
+    $("sCompleted").textContent = d.completed;
+    $("sCancelled").textContent = d.cancelled;
+    $("connDot").className = "dot on";
+    $("connText").textContent = "PostgreSQL connected";
+  } catch (e) {
+    $("connDot").className = "dot off";
+    $("connText").textContent = "Work log unavailable";
+  }
+}
+
+async function loadRows() {
+  try {
+    const r = await fetch("/api/v1/pg/rows?limit=100", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 160));
+    const d = await r.json();
+    const body = $("rows");
+    if (!d.rows || !d.rows.length) {
+      body.innerHTML = '<tr><td colspan="8" class="empty">No calls recorded yet</td></tr>';
+    } else {
+      body.innerHTML = d.rows.map(x => {
+        const key = x.taskid + "/" + x.spanid;
+        const main = `<tr data-key="${esc(key)}">
+          <td>${esc(fmtTime(x.created_at))}</td>
+          <td class="mono">${esc(x.taskid)}</td>
+          <td class="mono">${esc(x.spanid.slice(0, 12))}…</td>
+          <td class="mono">${esc(x.tag)}</td>
+          <td>${esc(x.source_service)} → <b>${esc(x.target_service)}</b></td>
+          <td><span class="st ${esc(x.status)}">${esc(x.status)}</span></td>
+          <td class="mono">${esc(x.http_status || "—")}</td>
+          <td>${x.attempts}</td></tr>`;
+        if (key !== expanded) return main;
+        return main + `<tr class="detail"><td colspan="8">
+          <h4>Complete request headers</h4><pre>${esc(pretty(x.headers))}</pre>
+          <h4>Request body (truncated=${x.body_truncated})</h4><pre>${esc(pretty(x.body))}</pre>
+          <h4>Identity · taskid / spanid / parent_spanid / target_path</h4><pre>${esc(pretty({ taskid: x.taskid, spanid: x.spanid, parent_spanid: x.parent_spanid, target_service: x.target_service, target_path: x.target_path, method: x.method, path: x.path, status: x.status, attempts: x.attempts, leased_by: x.leased_by, last_error: x.last_error, completed_at: x.completed_at }))}</pre>
+        </td></tr>`;
+      }).join("");
+      body.querySelectorAll("tr[data-key]").forEach(tr => tr.onclick = () => {
+        expanded = expanded === tr.dataset.key ? "" : tr.dataset.key;
+        loadRows();
+      });
+    }
+    $("rowCount").textContent = d.count + " rows";
+    $("rowStatus").textContent = "Updated " + new Date().toLocaleTimeString();
+    $("rowStatus").className = "status ok";
+  } catch (e) {
+    $("rowStatus").textContent = "Cannot read work log: " + e.message;
+    $("rowStatus").className = "status err";
+  }
+}
+
+async function loadPolicy() {
+  try {
+    const results = await Promise.all(SERVICES.map(async s => {
+      try {
+        const r = await fetch("/api/v1/configs/" + encodeURIComponent(s.key), { cache: "no-store" });
+        if (!r.ok) return { ...s, exists: false, enabled: false, data: {}, version: 0 };
+        const e = await r.json();
+        const data = (e && typeof e.data === "object" && e.data !== null) ? e.data : {};
+        return { ...s, exists: true, enabled: !!(data.resume && data.resume.enabled), data, version: e.version || 0 };
+      } catch (err) {
+        return { ...s, exists: false, enabled: false, data: {}, version: 0, error: String(err) };
+      }
+    }));
+    $("services").innerHTML = results.map(s => `
+      <div class="svc">
+        <input type="checkbox" id="cb-${esc(s.key)}" data-key="${esc(s.key)}" ${s.enabled ? "checked" : ""}>
+        <div class="name"><b>${esc(s.service)}</b><span>Nacos dataId: ${esc(s.key)} · version ${s.version}</span></div>
+        <span class="badge ${s.enabled ? "on" : "off"}" id="bd-${esc(s.key)}">${s.enabled ? "Replay on" : "Replay off"}</span>
+      </div>`).join("");
+    $("services").querySelectorAll("input[type=checkbox]").forEach(cb => cb.onchange = () => savePolicy(cb.dataset.key, cb.checked));
+    $("policyStatus").textContent = "Loaded " + results.length + " service configs";
+    $("policyStatus").className = "status ok";
+  } catch (e) {
+    $("policyStatus").textContent = "Cannot load Nacos configs: " + e.message;
+    $("policyStatus").className = "status err";
+  }
+}
+
+async function savePolicy(key, enabled) {
+  const st = $("policyStatus");
+  st.textContent = "Saving " + key + "…";
+  st.className = "status";
+  try {
+    const r = await fetch("/api/v1/configs/" + encodeURIComponent(key), { cache: "no-store" });
+    let data = {};
+    if (r.ok) {
+      const e = await r.json();
+      if (e && typeof e.data === "object" && e.data !== null) data = e.data;
+    } else if (r.status !== 404) {
+      throw new Error("GET returned HTTP " + r.status);
+    }
+    data.resume = Object.assign({ lookback: "24h", interval: "5s", max_attempts: 3, lease_seconds: 60 },
+      data.resume || {}, { enabled: enabled });
+    const put = await fetch("/api/v1/configs/" + encodeURIComponent(key), {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
+    });
+    if (!put.ok) throw new Error("PUT returned HTTP " + put.status + " " + (await put.text()).slice(0, 160));
+    const bd = $("bd-" + key);
+    bd.textContent = enabled ? "Replay on" : "Replay off";
+    bd.className = "badge " + (enabled ? "on" : "off");
+    st.textContent = key + ": replay " + (enabled ? "enabled" : "disabled") + " (hot-reloaded by the service)";
+    st.className = "status ok";
+  } catch (e) {
+    st.textContent = "Save failed for " + key + ": " + e.message;
+    st.className = "status err";
+    await loadPolicy();
+  }
+}
+
+$("refreshBtn").onclick = () => { loadStats(); loadRows(); loadPolicy(); };
+$("policyReloadBtn").onclick = loadPolicy;
+loadStats(); loadRows(); loadPolicy();
+setInterval(() => { loadStats(); loadRows(); }, 5000);
+</script>
+</body>
+</html>

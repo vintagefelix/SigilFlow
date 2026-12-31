@@ -1,0 +1,85 @@
+[
+  {
+    "tag": "info",
+    "targets": [
+      {
+        "service": "algorithm-high.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfoHigh",
+        "match": [
+          { "source": "header", "name": "level", "op": "eq", "value": "high" }
+        ]
+      },
+      {
+        "service": "algorithm-urgent.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfoUrgent",
+        "match": [
+          { "source": "body", "name": "priority", "op": "eq", "value": "urgent" }
+        ]
+      },
+      {
+        "service": "algorithm-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfo"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "infoInfo",
+    "targets": [
+      {
+        "service": "fusion-fast.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfo",
+        "match": [
+          { "source": "body", "name": "score", "op": "regex", "value": "^9[0-9]$" }
+        ]
+      },
+      {
+        "service": "fusion-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfo"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "rhqb",
+    "targets": [
+      {
+        "service": "dispatch-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/sendQB"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "complete",
+    "targets": [
+      {
+        "service": "tracing-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/api/v1/flow/complete"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  }
+]

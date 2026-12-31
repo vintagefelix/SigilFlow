@@ -1,0 +1,663 @@
+<!doctype html>
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<title>Test Launch · SigilFlow</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --panel: #ffffff; --text: #1f2937; --muted: #6b7280;
+    --border: #e5e7eb; --soft: #f9fafb; --primary: #2563eb; --primary-dark: #1d4ed8;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.04);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--panel);
+    color: var(--text); border-radius: 8px; padding: 8px 13px; }
+  button:hover:not(:disabled) { border-color: #c7d2fe; color: var(--primary); }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); color: #fff; }
+  button.danger { border-color: #fecaca; color: #b91c1c; background: #fff; font-weight: 600; }
+  button.danger:hover:not(:disabled) { background: #fef2f2; border-color: #f87171; color: #991b1b; }
+  button:disabled { opacity: .6; cursor: default; }
+  .top-actions .conn { display: inline-flex; align-items: center; gap: 7px;
+    color: var(--muted); font-size: 12px; }
+  .top-actions .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .top-actions .dot.on { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.14); }
+  .top-actions .dot.off { background: #f59e0b; }
+  .intro, .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+    box-shadow: var(--shadow); }
+  .intro { padding: 16px 18px; margin-bottom: 16px; }
+  .intro h2 { margin: 0 0 6px; font-size: 16px; }
+  .intro p { margin: 0; color: var(--muted); font-size: 13px; }
+  .intro code { background: var(--soft); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+  .grid { display: grid; grid-template-columns: minmax(320px, 42%) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .panel-head { padding: 14px 17px; border-bottom: 1px solid var(--border); }
+  .panel-head h2 { margin: 0; font-size: 15px; }
+  .body { padding: 16px 17px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 5px; }
+  .field { margin-bottom: 14px; }
+  input, select { width: 100%; padding: 9px 11px; font: inherit; font-size: 13px; border: 1px solid var(--border);
+    border-radius: 8px; background: var(--soft); color: var(--text); outline: none; }
+  input:focus, select:focus { border-color: var(--primary); background: #fff; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+  .flow-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .flow-grid button { text-align: left; padding: 10px 12px; }
+  .flow-grid button.on { background: #eff6ff; border-color: var(--primary); color: var(--primary); font-weight: 600; }
+  .actions { display: flex; gap: 9px; margin-top: 18px; }
+  .note { font-size: 12px; color: var(--muted); background: var(--soft); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; margin-top: 16px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 24px 4px; text-align: center; }
+  .result-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .result-head a { font-size: 12px; }
+  .chip { display: inline-block; font-size: 11px; padding: 4px 9px; border-radius: 20px;
+    border: 1px solid #c7d2fe; background: #eff6ff; color: #1d4ed8; margin: 0 6px 6px 0;
+    font-family: ui-monospace, Menlo, monospace; text-decoration: none; }
+  .chip:hover { background: #dbeafe; }
+  .result-line { background: var(--soft); border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; font-size: 12px; margin-bottom: 12px; }
+  .err { color: #b91c1c; font-size: 12px; margin-top: 10px; white-space: pre-wrap; }
+  .msg { color: #047857; font-size: 12px; margin-top: 10px; white-space: pre-wrap; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">SF</div>
+    <div class="brand">
+      <h1>Test Launch · SigilFlow</h1>
+      <p>Start Manual, Order, Timer, Batch or Resilience sample tasks and inspect their execution</p>
+    </div>
+    <nav class="nav"><a href="index.html">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html" class="on">Test Launch</a><a href="ops.html">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html">Flow Configuration</a><a href="resume.html">Resume Control</a></div></div></nav>
+    <div class="top-actions">
+      <span class="conn"><i class="dot" id="connDot"></i><span id="connText">Connecting…</span></span>
+    </div>
+  </header>
+
+  <section class="intro">
+  <h2>One batch, one or many tasks</h2>
+  <p>Pick a flow and a task count. For <strong>Manual Process</strong>, <strong>Tasks allowed to merge</strong>
+    decides how many of those tasks may take part in the algorithm's merge decision: <code>0</code> turns merging
+    off; a number from <code>2</code> to the task count picks that many tasks at random, and the rest run the chain
+    on their own. To make every task eligible, set it equal to the task count. <code>1</code> is rejected because a
+    merge needs at least two tasks. Saga Process and Timer Process always run independently without merging.
+    Manual Process parks on a durable <code>wait</code> node at <code>fusion-suggestion</code>; the operator selects a
+    candidate in the Info Assessment console (or this page auto-confirms it), and the engine resumes through
+    <code>decision</code>. The other engine-owned samples exercise: <strong>Batch Process</strong> expands a runtime <code>foreach</code> array into N durable fan-out activities,
+    and <strong>Resilience Process</strong> runs items through a per-edge timeout and retry policy (transient 503
+    retries, a slow call times out in-doubt and retries with the same Idempotency-Key, or a 409 business rejection
+    fails fast). Follow a task id to see the flow diagram and any merge links.</p>
+</section>
+
+<main class="grid">
+  <section class="panel">
+    <div class="panel-head"><h2>Launch tasks</h2></div>
+    <div class="body">
+      <div class="field">
+        <label>Flow</label>
+        <div class="flow-grid" id="flowGrid">
+          <button type="button" class="on" data-flow="info">Manual Process</button>
+          <button type="button" data-flow="saga">Saga Process</button>
+          <button type="button" data-flow="timer">Timer Process</button>
+          <button type="button" data-flow="batch">Batch Process</button>
+          <button type="button" data-flow="resilience">Resilience Process</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="countInput">Tasks to start <span style="font-weight:400">(1–100)</span></label>
+        <input id="countInput" type="number" min="1" max="100" step="1" value="3" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Enter a count from <code>1</code> to <code>100</code>. All tasks are started in one request.
+        </div>
+      </div>
+      <div class="field">
+        <label for="priorityInput">Priority <span style="font-weight:400">(1–10, low number first)</span></label>
+        <input id="priorityInput" type="number" min="1" max="10" step="1" value="5" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Carried in every task body. When services recover unfinished work, priority 1 is picked before 10.
+        </div>
+      </div>
+      <div class="field" id="mergeCountField">
+        <label for="mergeCountInput">Tasks allowed to merge <span style="font-weight:400">(0 = none, or 2 to task count)</span></label>
+        <input id="mergeCountInput" type="number" min="0" max="100" step="1" value="0" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Example: task count 8 and this field 3 means 3 randomly chosen tasks may merge into one survivor,
+          while the other 5 run normally. <code>0</code> disables merging entirely. <code>1</code> is not allowed.
+        </div>
+      </div>
+      <div class="field" id="failBranchField" hidden>
+        <label for="failBranchInput">Simulate failure <span style="font-weight:400">(optional)</span></label>
+        <select id="failBranchInput">
+          <option value="">None · order confirmed</option>
+          <option value="stock">Stock short · Inventory fails → release stock</option>
+          <option value="payment">Payment declined → refund payment, release stock</option>
+          <option value="coupon">Coupon expired → restore coupon, refund payment, release stock</option>
+        </select>
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Order Service reserves stock, charges payment and redeems a coupon via tag routes. On any failure the workflow compensates succeeded steps in reverse order (coupon → payment → stock), all traced in Task Tracking.
+        </div>
+        <label for="undoFailBranchInput" style="margin-top:12px">Simulate compensation failure <span style="font-weight:400">(optional)</span></label>
+        <select id="undoFailBranchInput">
+          <option value="">None · every undo succeeds</option>
+          <option value="coupon">Coupon · restore coupon fails then retries</option>
+          <option value="payment">Payment · refund payment fails then retries</option>
+          <option value="stock">Stock · release stock fails then retries</option>
+        </select>
+        <label for="undoFailTimesInput" style="margin-top:10px">Failures before retry succeeds <span style="font-weight:400">(0–10)</span></label>
+        <input id="undoFailTimesInput" type="number" min="0" max="10" step="1" value="2" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The workflow persists each undo step in PostgreSQL and retries failed calls with exponential backoff (up to 5 attempts). With 10 failures the retries exhaust and <code>compensate-order</code> reports <code>compensation_failed</code> for manual intervention.
+        </div>
+      </div>
+      <div class="field" id="timerFields" hidden>
+        <label for="timerDelayInput">Fire after <span style="font-weight:400">(ms, 50–600000)</span></label>
+        <input id="timerDelayInput" type="number" min="50" max="600000" step="50" value="2000" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The Workflow Engine · Durable Timer step stores the timer as one durable activity in PostgreSQL, then emits <code>timer-fired</code> through flow-agent when it becomes due, resuming the Order Service.
+        </div>
+        <label for="timerCancelInput" style="margin-top:12px">Cancel before firing <span style="font-weight:400">(ms, 0 = never cancel)</span></label>
+        <input id="timerCancelInput" type="number" min="0" max="599999" step="50" value="0" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          When greater than 0 and less than the fire delay, the workflow engine emits <code>timer-cancelled</code> at that moment instead of firing.
+        </div>
+      </div>
+      <div class="field" id="manualFields" hidden>
+        <label for="autoConfirmInput">Auto-confirm after <span style="font-weight:400">(ms, 0 = manual console)</span></label>
+        <input id="autoConfirmInput" type="number" min="0" max="600000" step="100" value="1500" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The wait node is not emitted through flow-agent; the Info Assessment console (external actor) decides with
+          <code>POST /api/v1/workflows/&lt;id&gt;/activities/&lt;waitId&gt;/complete</code>. With a positive value this page
+          calls the console's <code>/confirm</code> for you after the delay, so the flow continues through
+          <code>decision</code>. Set <code>0</code> to leave the task waiting for a human operator.
+        </div>
+        <label for="manualTimeoutInput" style="margin-top:12px">Wait timeout <span style="font-weight:400">(ms, 0 = flowchart default 120000)</span></label>
+        <input id="manualTimeoutInput" type="number" min="0" max="600000" step="500" value="120000" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Deadline for the external wait. If it expires first the engine records <code>WaitTimedOut</code> and fails
+          the task; set it smaller than the auto-confirm delay to see the timeout path.
+        </div>
+      </div>
+      <div class="field" id="batchFields" hidden>
+        <label for="batchSizeInput">Items to fan out <span style="font-weight:400">(1–20)</span></label>
+        <input id="batchSizeInput" type="number" min="1" max="20" step="1" value="3" inputmode="numeric">
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The <code>foreach</code> node reads <code>$.items</code> at runtime and expands it into one durable
+          <code>fanout:&lt;taskid&gt;:&lt;node&gt;:&lt;index&gt;</code> activity per item. Each item is emitted on the
+          <code>each</code> edge and the aggregated result is emitted once on the <code>after</code> edge.
+        </div>
+      </div>
+      <div class="field" id="resilienceFields" hidden>
+        <label for="retryModeInput">Failure scenario</label>
+        <select id="retryModeInput">
+          <option value="recover">Recover · 503 retried with backoff + slow call timeout retried (in-doubt, idempotent)</option>
+          <option value="reject">Business rejection · 409 fails fast without retry</option>
+        </select>
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          Each fan-out item uses the <code>each</code> edge policy: <code>timeoutMs 1500</code> and
+          <code>retry { maxAttempts 4, backoffMs 200, maxBackoffMs 1000 }</code>. The resilience step returns 503
+          twice for one item, sleeps 2500 ms once for another (engine records <code>ActivityTaskTimedOut</code> with
+          <code>in_doubt:true</code> and retries with the same <code>Idempotency-Key</code>; the retry is deduplicated),
+          and the reject mode returns a non-retryable 409 so the item stops immediately.
+        </div>
+      </div>
+      <div class="field" id="stopTagField">
+        <label for="stopTagInput">Stop at node <span style="font-weight:400">(optional)</span></label>
+        <select id="stopTagInput"><option value="">No stop · run the full chain</option></select>
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The task emits the reserved <code>terminated</code> tag when this node is entered, and is shown as Terminated.
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" id="launchBtn">Launch</button>
+        <button type="button" id="resetFormBtn">Reset form</button>
+        <button type="button" class="danger" id="clearAllBtn">Clear all data</button>
+      </div>
+      <div class="msg" id="clearMsg"></div>
+      <div class="note">The listener reads its output tags from the Registry (<code>catalog-k8s</code>), so the same page can
+        start every chain. The launch request carries an internal batch key only for merge decisions; the algorithm
+        service chooses the survivor by the smallest task id. <code>Stop at node</code> is per launch and does not
+        change the Nacos policy for other tasks. Clear all data permanently deletes every task from PostgreSQL and
+        the flow-engine.</div>
+
+      <div class="field" id="scheduleFields" style="border-top:1px solid var(--line);padding-top:12px;margin-top:14px">
+        <label>Periodic schedule <span style="font-weight:400">(Schedules · launches the selected flow repeatedly)</span></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <div>
+            <div style="font-size:11px;color:var(--muted);margin-bottom:4px">Every (ms, ≥1000)</div>
+            <input id="scheduleEveryInput" type="number" min="1000" max="2592000000" step="1000" value="15000" inputmode="numeric" style="width:130px">
+          </div>
+          <div>
+            <div style="font-size:11px;color:var(--muted);margin-bottom:4px">or Cron (5-field)</div>
+            <input id="scheduleCronInput" type="text" placeholder="*/5 * * * *" style="width:150px">
+          </div>
+          <button type="button" id="scheduleBtn">Create schedule</button>
+          <button type="button" id="scheduleRefreshBtn">Refresh</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">
+          Leave Cron empty to schedule by interval; fill Cron to use it instead. Schedules are durable rows in
+          PostgreSQL claimed with <code>FOR UPDATE SKIP LOCKED</code>; each trigger goes through the same listener
+          <code>/ingest</code> as a manual launch. Manual Process schedules stay pending on the wait node until the Info Assessment console confirms them.
+        </div>
+        <div class="msg" id="scheduleMsg"></div>
+        <div id="scheduleList" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Result</h2></div>
+    <div class="body">
+      <div class="empty" id="emptyHint">No tasks launched yet.</div>
+      <div id="result" hidden>
+        <div class="result-head">
+          <span id="countText"></span>
+        </div>
+        <div class="result-line" id="resultLine"></div>
+        <div id="taskChips"></div>
+        <div class="msg" id="autoMsg"></div>
+        <div class="err" id="errorText"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let flow = "info";
+let stopNodes = {};
+
+function renderFlowOptions() {
+  const isInfo = flow === "info";
+  const isSaga = flow === "saga";
+  const isTimer = flow === "timer";
+  const isManual = flow === "info";
+  const isBatch = flow === "batch";
+  const isResilience = flow === "resilience";
+  $("mergeCountField").hidden = !isInfo;
+  $("failBranchField").hidden = !isSaga;
+  $("timerFields").hidden = !isTimer;
+  $("manualFields").hidden = !isManual;
+  $("batchFields").hidden = !isBatch;
+  $("resilienceFields").hidden = !isResilience;
+  $("stopTagField").hidden = !isInfo;
+  const select = $("stopTagInput");
+  const previous = select.value;
+  const options = stopNodes[flow] || [];
+  select.innerHTML = '<option value="">No stop · run the full chain</option>' +
+    options.map(n => `<option value="${esc(n.tag)}">${esc(n.label)}</option>`).join("");
+  select.value = options.some(n => n.tag === previous) ? previous : "";
+}
+async function loadStopNodes() {
+  try {
+    const r = await fetch("/api/v1/demo/stop-tags");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    stopNodes = d.flows || {};
+    renderFlowOptions();
+  } catch (err) {
+    // The full chain remains usable when the option API is unavailable.
+    $("stopTagInput").title = "Stop point options unavailable: " + String(err.message || err);
+  }
+}
+loadStopNodes();
+
+function manualConsoleURL() {
+  return location.protocol + "//" + location.hostname + ":30185";
+}
+function autoConfirmTasks(taskids, delayMS) {
+  const notes = [];
+  const render = () => { $("autoMsg").textContent = notes.join("\n"); };
+  notes.push("Auto-confirm scheduled for " + taskids.length + " task(s) after " + delayMS + " ms.");
+  render();
+  taskids.forEach((taskid, i) => {
+    setTimeout(async () => {
+      try {
+        const r = await fetch(manualConsoleURL() + "/confirm", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskid: taskid, candidate_id: "S1" })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+        notes[i + 1] = taskid + ": confirmed -> " + ((d.engine && d.engine.next_tag) || "terminal");
+      } catch (err) {
+        notes[i + 1] = taskid + ": auto-confirm failed: " + String(err.message || err);
+      }
+      render();
+    }, delayMS + i * 120);
+  });
+}
+
+// ---- Periodic schedules ----
+let scheduleItems = [];
+function scheduleSummary(sc) {
+  const when = sc.every_ms ? "every " + sc.every_ms + " ms" : "cron " + (sc.cron || "");
+  const next = sc.next_run_at ? new Date(sc.next_run_at).toLocaleString() : "—";
+  const last = sc.last_error ? " · last error: " + sc.last_error : "";
+  return when + " · next: " + next + " · runs: " + (sc.runs || 0) +
+    (sc.last_workflow_id ? " · last task: " + sc.last_workflow_id : "") +
+    (sc.paused ? " · paused" : "") + last;
+}
+function renderSchedules() {
+  const box = $("scheduleList");
+  if (!scheduleItems.length) { box.innerHTML = '<div class="empty" style="padding:8px 0">No schedules yet.</div>'; return; }
+  box.innerHTML = scheduleItems.map(sc => `
+    <div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-top:1px solid var(--line);font-size:12px">
+      <div style="flex:1;min-width:0">
+        <div><strong class="mono">${esc(sc.schedule_id)}</strong> · flow ${esc(sc.flow)}</div>
+        <div style="color:var(--muted)">${esc(scheduleSummary(sc))}</div>
+      </div>
+      <button type="button" data-schedule-action="${sc.paused ? "resume" : "pause"}" data-schedule-id="${esc(sc.schedule_id)}">${sc.paused ? "Resume" : "Pause"}</button>
+      <button type="button" class="danger" data-schedule-action="delete" data-schedule-id="${esc(sc.schedule_id)}">Delete</button>
+    </div>`).join("");
+}
+async function loadSchedules() {
+  try {
+    const r = await fetch("/api/v1/schedules", { cache: "no-store" });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    scheduleItems = d.schedules || [];
+    renderSchedules();
+  } catch (err) {
+    $("scheduleMsg").className = "err";
+    $("scheduleMsg").textContent = "Load schedules failed: " + String(err.message || err);
+  }
+}
+async function scheduleAction(action, id) {
+  const url = "/api/v1/schedules/" + encodeURIComponent(id) + (action === "delete" ? "" : "/" + action);
+  const r = await fetch(url, { method: action === "delete" ? "DELETE" : "POST" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+}
+$("scheduleList").addEventListener("click", async ev => {
+  const btn = ev.target.closest && ev.target.closest("[data-schedule-action]");
+  if (!btn) return;
+  $("scheduleMsg").className = "msg"; $("scheduleMsg").textContent = "";
+  try {
+    await scheduleAction(btn.dataset.scheduleAction, btn.dataset.scheduleId);
+    $("scheduleMsg").textContent = "Schedule " + btn.dataset.scheduleId + " " + btn.dataset.scheduleAction + "d.";
+    await loadSchedules();
+  } catch (err) {
+    $("scheduleMsg").className = "err";
+    $("scheduleMsg").textContent = "Schedule action failed: " + String(err.message || err);
+  }
+});
+$("scheduleRefreshBtn").onclick = loadSchedules;
+$("scheduleBtn").onclick = async () => {
+  $("scheduleMsg").className = "msg"; $("scheduleMsg").textContent = "";
+  const cron = $("scheduleCronInput").value.trim();
+  const every = Number($("scheduleEveryInput").value);
+  if (!cron && (!Number.isInteger(every) || every < 1000)) {
+    $("scheduleMsg").className = "err";
+    $("scheduleMsg").textContent = "Every must be an integer >= 1000 ms, or provide a cron expression.";
+    return;
+  }
+  const input = { source: "test-launch-schedule", priority: Number($("priorityInput").value || 5) };
+  if (flow === "batch") input.batch_size = Number($("batchSizeInput").value || 3);
+  if (flow === "resilience") input.retry_mode = $("retryModeInput").value;
+  if (flow === "info") input.wait_timeout_ms = Number($("manualTimeoutInput").value || 0);
+  if (flow === "timer") {
+    input.timer_delay_ms = Number($("timerDelayInput").value || 2000);
+    input.timer_cancel_ms = Number($("timerCancelInput").value || 0);
+  }
+  const req = { flow, input, ...(cron ? { cron } : { every_ms: every }) };
+  try {
+    const r = await fetch("/api/v1/schedules", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req)
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    const sc = d.schedule || {};
+    $("scheduleMsg").textContent = "Created schedule " + (sc.schedule_id || "") + " for flow " + flow + ".";
+    await loadSchedules();
+  } catch (err) {
+    $("scheduleMsg").className = "err";
+    $("scheduleMsg").textContent = "Create schedule failed: " + String(err.message || err);
+  }
+};
+loadSchedules();
+
+$("flowGrid").addEventListener("click", ev => {
+  const btn = ev.target.closest && ev.target.closest("[data-flow]");
+  if (!btn) return;
+  flow = btn.dataset.flow;
+  [...$("flowGrid").querySelectorAll("button")].forEach(b => b.classList.toggle("on", b === btn));
+  renderFlowOptions();
+});
+$("resetFormBtn").onclick = () => {
+  $("countInput").value = "3"; $("mergeCountInput").value = "0"; $("priorityInput").value = "5";
+  $("stopTagInput").value = ""; $("failBranchInput").value = "";
+  $("undoFailBranchInput").value = ""; $("undoFailTimesInput").value = "2";
+  $("timerDelayInput").value = "2000"; $("timerCancelInput").value = "0";
+  $("autoConfirmInput").value = "1500"; $("manualTimeoutInput").value = "120000";
+  $("batchSizeInput").value = "3"; $("retryModeInput").value = "recover";
+  $("result").hidden = true; $("emptyHint").hidden = false;
+  $("autoMsg").textContent = ""; $("errorText").textContent = ""; $("clearMsg").textContent = "";
+};
+$("clearAllBtn").onclick = async () => {
+  const ok = window.confirm("Delete ALL tasks from PostgreSQL, the flow-engine and all pending assessments? This cannot be undone.");
+  if (!ok) return;
+  const btn = $("clearAllBtn");
+  btn.disabled = true; btn.textContent = "Clearing…";
+  $("clearMsg").className = "msg"; $("clearMsg").textContent = "";
+  try {
+    const r = await fetch("/api/v1/demo/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: true })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    $("result").hidden = true; $("emptyHint").hidden = false;
+    $("errorText").textContent = "";
+    $("clearMsg").textContent = "Deleted " + d.flows + " flow-engine tasks, " + d.calls +
+      " call rows, " + d.merges + " merges and " + d.members + " merge members" +
+      (d.durable ? " from PostgreSQL." : " (no PostgreSQL configured).") +
+      " Cleared " + (d.assessments || 0) + " pending assessments." +
+      (d.assess_warn ? " Warning: " + d.assess_warn : "");
+  } catch (err) {
+    $("clearMsg").className = "err";
+    $("clearMsg").textContent = "Clear failed: " + String(err.message || err);
+  } finally {
+    btn.disabled = false; btn.textContent = "Clear all data";
+  }
+};
+$("launchBtn").onclick = async () => {
+  const count = Number($("countInput").value);
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    $("emptyHint").hidden = true; $("result").hidden = false;
+    $("errorText").textContent = "Task count must be an integer from 1 to 100.";
+    return;
+  }
+  const priority = Number($("priorityInput").value || 5);
+  if (!Number.isInteger(priority) || priority < 1 || priority > 10) {
+    $("emptyHint").hidden = true; $("result").hidden = false;
+    $("errorText").textContent = "Priority must be an integer from 1 to 10.";
+    return;
+  }
+  const mergeCount = flow === "info" ? Number($("mergeCountInput").value || 0) : 0;
+  if (!Number.isInteger(mergeCount) || mergeCount < 0 || mergeCount > count || mergeCount === 1) {
+    $("emptyHint").hidden = true; $("result").hidden = false;
+    $("errorText").textContent = "Tasks allowed to merge must be 0 or an integer from 2 to the task count.";
+    return;
+  }
+  let timerDelay = 0, timerCancel = 0;
+  if (flow === "timer") {
+    timerDelay = Number($("timerDelayInput").value);
+    if (!Number.isInteger(timerDelay) || timerDelay < 50 || timerDelay > 600000) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Timer fire delay must be an integer from 50 to 600000 ms.";
+      return;
+    }
+    timerCancel = Number($("timerCancelInput").value || 0);
+    if (!Number.isInteger(timerCancel) || timerCancel < 0) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Timer cancel delay must be 0 or a positive integer.";
+      return;
+    }
+    if (timerCancel > 0 && timerCancel >= timerDelay) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Timer cancel delay must be less than the fire delay.";
+      return;
+    }
+  }
+  let autoConfirmMS = 0, waitTimeoutMS = 0, batchSize = 0, retryMode = "";
+  if (flow === "info") {
+    autoConfirmMS = Number($("autoConfirmInput").value || 0);
+    if (!Number.isInteger(autoConfirmMS) || autoConfirmMS < 0 || autoConfirmMS > 600000) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Auto-confirm delay must be an integer from 0 to 600000 ms.";
+      return;
+    }
+    waitTimeoutMS = Number($("manualTimeoutInput").value || 0);
+    if (!Number.isInteger(waitTimeoutMS) || waitTimeoutMS < 0 || waitTimeoutMS > 600000 || (waitTimeoutMS > 0 && waitTimeoutMS < 50)) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Wait timeout must be 0 or an integer from 50 to 600000 ms.";
+      return;
+    }
+  }
+  if (flow === "batch") {
+    batchSize = Number($("batchSizeInput").value);
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 20) {
+      $("emptyHint").hidden = true; $("result").hidden = false;
+      $("errorText").textContent = "Items to fan out must be an integer from 1 to 20.";
+      return;
+    }
+  }
+  if (flow === "resilience") {
+    retryMode = $("retryModeInput").value || "recover";
+  }
+  const btn = $("launchBtn");
+  btn.disabled = true; btn.textContent = "Launching " + count + "… (0/" + count + ")";
+  $("emptyHint").hidden = true; $("result").hidden = false;
+  $("taskChips").innerHTML = "";
+  $("countText").textContent = "Starting " + count + " task" + (count === 1 ? "" : "s") + "…";
+  $("resultLine").textContent = "";
+  $("autoMsg").textContent = "";
+  $("errorText").textContent = "";
+  let started = 0, doneReceived = false;
+  const failures = [];
+  const addChip = id => {
+    const a = document.createElement("a");
+    a.className = "chip";
+    a.href = "index.html?task=" + encodeURIComponent(id);
+    a.title = id;
+    a.textContent = id;
+    $("taskChips").appendChild(a);
+  };
+  const handleEvent = ev => {
+    if (ev.type === "progress") {
+      btn.textContent = "Launching " + count + "… (" + ev.done + "/" + ev.total + ")";
+      if (ev.taskid) { addChip(ev.taskid); started++; }
+      else if (ev.error) failures.push("task " + (ev.index + 1) + ": " + ev.error);
+      else if (ev.status) failures.push("task " + (ev.index + 1) + ": HTTP " + ev.status + " returned by listener");
+      $("countText").textContent = "Started " + started + " of " + count + " task" + (count === 1 ? "" : "s");
+      $("errorText").textContent = failures.join("\n");
+    } else if (ev.type === "done") {
+      doneReceived = true;
+      const d = ev.detail;
+      const node = (stopNodes[flow] || []).find(n => n.tag === d.stop_tag);
+      const stopLabel = d.stop_tag ? " · Stop at: " + (node ? node.label : d.stop_tag) : " · Stop at: none";
+      const priorityLabel = " · Priority: " + (d.priority || 5);
+      const mergeLabel = d.flow === "info"
+        ? (d.merge_count
+          ? " · Merge eligible: " + d.merge_count + " random task" + (d.merge_count === 1 ? "" : "s")
+          : " · Merge: off")
+        : "";
+      const failLabel = d.fail_branch ? " · Injected failure: branch " + d.fail_branch.toUpperCase() : "";
+      const undoFailLabel = d.undo_fail_branch
+        ? " · Injected undo failure: " + d.undo_fail_branch.toUpperCase() + " × " + (d.undo_fail_times || 0)
+        : "";
+      const timerLabel = d.flow === "timer"
+        ? " · Timer: fire after " + (d.timer_delay_ms || 2000) + " ms" +
+          (d.timer_cancel_ms ? " · Cancel after " + d.timer_cancel_ms + " ms" : "")
+        : "";
+      const manualLabel = d.wait_timeout_ms
+        ? " · Wait timeout: " + d.wait_timeout_ms + " ms"
+        : "";
+      const batchLabel = d.flow === "batch" ? " · Items: " + (d.batch_size || 3) : "";
+      const retryLabel = d.flow === "resilience"
+        ? " · Scenario: " + (d.retry_mode === "reject" ? "409 rejection (no retry)" : "503 + timeout retries")
+        : "";
+      $("resultLine").textContent = "Flow: " + d.flow + " · Started: " + d.count + stopLabel + priorityLabel + mergeLabel + failLabel + undoFailLabel + timerLabel + manualLabel + batchLabel + retryLabel;
+      $("countText").textContent = d.count + " task" + (d.count === 1 ? "" : "s");
+      $("taskChips").innerHTML = (d.taskids || []).map(id =>
+        `<a class="chip" href="index.html?task=${encodeURIComponent(id)}" title="${esc(id)}">${esc(id)}</a>`).join("");
+      $("errorText").textContent = (d.failures || []).join("\n");
+      if (d.flow === "info" && autoConfirmMS > 0) {
+        autoConfirmTasks(d.taskids || [], autoConfirmMS);
+      }
+    }
+  };
+  try {
+    const r = await fetch("/api/v1/demo/launch/stream", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        flow, count, stop_tag: $("stopTagInput").value, merge_count: mergeCount, priority,
+        ...(flow === "saga" ? {
+          saga_fail_branch: $("failBranchInput").value,
+          saga_undo_fail_branch: $("undoFailBranchInput").value,
+          saga_undo_fail_times: Number($("undoFailTimesInput").value || 0)
+        } : {}),
+        ...(flow === "timer" ? { timer_delay_ms: timerDelay, timer_cancel_ms: timerCancel } : {}),
+        ...(flow === "info" ? { wait_timeout_ms: waitTimeoutMS } : {}),
+        ...(flow === "batch" ? { batch_size: batchSize } : {}),
+        ...(flow === "resilience" ? { retry_mode: retryMode } : {})
+      })
+    });
+    if (!r.ok) {
+      let msg = "HTTP " + r.status;
+      try { const d = await r.json(); msg = d.error || msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) handleEvent(JSON.parse(line));
+      }
+    }
+    if (buffer.trim()) handleEvent(JSON.parse(buffer.trim()));
+    if (!doneReceived) {
+      const msg = "Launch stream interrupted after " + started + " of " + count +
+        " tasks (flow-engine may have restarted). Check Task Tracking for the tasks that actually started before retrying.";
+      $("errorText").textContent = failures.length ? failures.join("\n") + "\n" + msg : msg;
+    }
+  } catch (err) {
+    const msg = String(err.message || err);
+    $("errorText").textContent = failures.length ? failures.join("\n") + "\n" + msg : msg;
+  } finally {
+    btn.disabled = false; btn.textContent = "Launch";
+  }
+};
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/healthz", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    $("connDot").className = "dot on";
+    $("connText").textContent = "Flow Engine Online";
+  } catch (_) {
+    $("connDot").className = "dot off";
+    $("connText").textContent = "Flow Engine Offline";
+  }
+}
+checkHealth();
+</script>
+</div>
+</body>
+</html>

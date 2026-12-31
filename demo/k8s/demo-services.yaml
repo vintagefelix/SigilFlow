@@ -1,0 +1,435 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-flow-routes
+data:
+  routes.json: |
+    [
+      {
+        "tag": "info",
+        "targets": [
+          {
+            "service": "info-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "infoInfo",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-suggestion",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/assessSuggestion"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "decision",
+        "targets": [
+          {
+            "service": "fusion-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/fuseDecision"
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      },
+      {
+        "tag": "fusion-info",
+        "targets": [
+          {
+            "service": "info-assessment-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/publishInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "assessment"
+              }
+            ]
+          },
+          {
+            "service": "branch-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/distributeInfo",
+            "match": [
+              {
+                "source": "header",
+                "name": "x-fanout",
+                "op": "eq",
+                "value": "distribution"
+              }
+            ]
+          }
+        ],
+        "timeout_ms": 15000,
+        "retries": 0,
+        "enabled": true
+      }
+    ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: listen-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: listen-service }
+  template:
+    metadata:
+      labels: { app: listen-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/listen"]
+        args: ["-addr=:8080", "-client-timeout=30s"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=listen-service", "-service=listen-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: algorithm-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: algorithm-service }
+  template:
+    metadata:
+      labels: { app: algorithm-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/algorithm"]
+        args: ["-addr=:8080", "-client-timeout=30s"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=algorithm-service", "-service=algorithm-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: review-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: review-service }
+  template:
+    metadata:
+      labels: { app: review-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/review"]
+        args: ["-addr=:8080", "-review-store=/var/lib/review/tasks.json", "-client-timeout=30s"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: review-store
+          mountPath: /var/lib/review
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=review-service", "-service=review-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+      - name: review-store
+        emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fusion-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: fusion-service }
+  template:
+    metadata:
+      labels: { app: fusion-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/fusion"]
+        args: ["-addr=:8080", "-client-timeout=30s", "-assessment-url=http://info-assessment-service.default.svc.cluster.local:8080"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=fusion-service", "-service=fusion-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dispatch-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: dispatch-service }
+  template:
+    metadata:
+      labels: { app: dispatch-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/dispatch"]
+        args: ["-addr=:8080", "-client-timeout=30s"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=dispatch-service", "-service=dispatch-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: branch-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: branch-service }
+  template:
+    metadata:
+      labels: { app: branch-service }
+    spec:
+      containers:
+      - name: app
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/branch"]
+        args: ["-addr=:8080", "-name=Distribution", "-client-timeout=30s"]
+        env:
+        - name: CONFIG_CENTER_URL
+          value: http://nacos.default.svc.cluster.local:8848/nacos
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        ports:
+        - containerPort: 8080
+      - name: flow-agent
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-agent"]
+        args: ["-routes=/etc/flow/routes.json", "-proxy=:10000", "-collector=127.0.0.1:18081", "-sink=kafka", "-kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092", "-pod=branch-service", "-service=branch-service", "-poll=3s", "-config-url=http://nacos.default.svc.cluster.local:8848/nacos", "-config-key=routes-k8s", "-pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable"]
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
+        volumeMounts:
+        - name: routes
+          mountPath: /etc/flow
+          readOnly: true
+      volumes:
+      - name: routes
+        configMap: { name: demo-flow-routes }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: branch-service
+spec:
+  selector: { app: branch-service }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: listen-service
+spec:
+  # Fixed NodePort: POST /ingest is reachable at http://localhost:30081/ingest
+  # without a per-session kubectl port-forward.
+  type: NodePort
+  selector: { app: listen-service }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: algorithm-service
+spec:
+  selector: { app: algorithm-service }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: review-service
+spec:
+  type: NodePort
+  selector: { app: review-service }
+  ports:
+  - { port: 8080, targetPort: 8080, nodePort: 30186 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fusion-service
+spec:
+  selector: { app: fusion-service }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dispatch-service
+spec:
+  selector: { app: dispatch-service }
+  ports: [{ port: 8080, targetPort: 8080 }]

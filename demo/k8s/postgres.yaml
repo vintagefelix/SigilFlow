@@ -1,0 +1,91 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+# Durable work log for SigilFlow. Unlike Kafka and the flow-engine snapshot,
+# this database lives on a PVC, so unfinished calls survive Pod restarts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: default
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: default
+  labels:
+    app: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: pg
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: sigilflow
+            - name: POSTGRES_USER
+              value: sigilflow
+            - name: POSTGRES_PASSWORD
+              value: sigilflow
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U sigilflow -d sigilflow"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          # No liveness probe: on a slow or loaded node PostgreSQL can take a
+          # while to start, and being killed mid-recovery only prolongs the
+          # outage. Readiness alone is enough to gate traffic.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: default
+  labels:
+    app: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: pg

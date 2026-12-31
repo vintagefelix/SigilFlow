@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Local tooling / session data
+.workbuddy/
+.idea/
+.vscode/
+*.swp
+
+# Release bundles and local build output
+release/
+bin/
+dist/
+*.log
+*.out
+*.test
+*.exe
+*.db
+*.sqlite
+
+# Local environment / secrets
+.env
+.env.*
+*.pem
+*.key

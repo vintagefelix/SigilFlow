@@ -1,0 +1,72 @@
+[
+  {
+    "tag": "info",
+    "targets": [
+      {
+        "service": "algorithm-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfo"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "infoInfo",
+    "targets": [
+      {
+        "service": "review-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/review"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "r3plus",
+    "targets": [
+      {
+        "service": "fusion-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/processInfo"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "rhqb",
+    "targets": [
+      {
+        "service": "dispatch-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/sendQB"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "complete",
+    "targets": [
+      {
+        "service": "tracing-service.default.svc.cluster.local",
+        "port": 8080,
+        "weight": 100,
+        "rewrite": "/api/v1/flow/complete"
+      }
+    ],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  }
+]

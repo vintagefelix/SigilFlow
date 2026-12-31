@@ -1,0 +1,670 @@
+<!doctype html>
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<title>Flow Configuration · SigilFlow</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --panel: #ffffff; --text: #1f2937; --muted: #6b7280;
+    --border: #e5e7eb; --soft: #f9fafb; --primary: #2563eb; --primary-dark: #1d4ed8;
+    --completed: #10b981; --running: #f59e0b; --failed: #ef4444;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.04);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  /* Layout, topbar, brand and nav are shared: see common.css. */
+  .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--completed); box-shadow: 0 0 0 3px rgba(16,185,129,.14); }
+  .dot.off { background: var(--running); }
+  .ver { font-size: 12px; color: var(--muted); background: var(--soft); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 20px; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--panel);
+    color: var(--text); border-radius: 8px; padding: 7px 12px; transition: .15s; }
+  button:hover:not(:disabled) { border-color: #c7d2fe; color: var(--primary); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); color: #fff; }
+  button.mini { padding: 4px 9px; font-size: 12px; }
+  button.danger { color: var(--failed); }
+  input, select, textarea { font: inherit; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 9px; background: var(--panel); outline: none; }
+  input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+  input[type=checkbox] { accent-color: var(--primary); }
+
+  .notice { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; border-radius: 10px;
+    padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; display: flex; gap: 8px; align-items: center; }
+  .notice code { background: #fef3c7; padding: 1px 5px; border-radius: 4px; }
+  .notice b { font-weight: 700; }
+  .notice button { margin-left: auto; border: 0; background: transparent; color: inherit; font-size: 17px; padding: 0 4px; }
+
+  .toolbar { background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+    box-shadow: var(--shadow); padding: 12px 16px; margin-bottom: 16px; display: flex;
+    align-items: center; gap: 12px; flex-wrap: wrap; }
+  .toolbar label { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
+  .sep { width: 1px; height: 26px; background: var(--border); }
+  .chain-wrap { flex: 1 1 420px; min-width: 260px; overflow: hidden; }
+  .chain-label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+  .chain { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 4px; }
+  .chain-node { flex: none; border: 1px solid var(--border); background: var(--soft); border-radius: 8px;
+    padding: 5px 9px; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+  .chain-node:hover { border-color: var(--primary); color: var(--primary); }
+  .chain-node.off { opacity: .4; text-decoration: line-through; }
+  .chain-node b { font-family: ui-monospace, monospace; }
+  .chain-arrow { color: var(--muted); align-self: center; font-size: 11px; }
+
+  .grid { display: grid; grid-template-columns: minmax(300px, 32%) 1fr; gap: 16px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow); }
+  .panel-head { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+  .panel-head h2 { margin: 0; font-size: 15px; }
+  .count { color: var(--muted); font-size: 12px; background: var(--soft); padding: 2px 8px; border-radius: 20px; }
+  .panel-head .spacer { margin-left: auto; }
+  .filters { padding: 11px 14px; border-bottom: 1px solid var(--border); }
+  .search { position: relative; }
+  .search input { width: 100%; padding: 8px 10px 8px 30px; background: var(--soft); }
+  .search span { position: absolute; left: 10px; top: 7px; color: var(--muted); }
+  .route-list { max-height: 660px; overflow-y: auto; }
+  .route { padding: 11px 15px; border-bottom: 1px solid var(--border); cursor: pointer; display: flex;
+    align-items: center; gap: 10px; transition: .12s; }
+  .route:hover { background: var(--soft); }
+  .route.sel { background: #eff6ff; box-shadow: inset 3px 0 0 var(--primary); }
+  .route .main { flex: 1; min-width: 0; }
+  .route .tag { font-weight: 650; font-size: 13px; }
+  .route .sub { color: var(--muted); font-size: 11.5px; margin-top: 3px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 20px; font-weight: 600; white-space: nowrap; flex: none; }
+  .badge.on { color: #047857; background: #d1fae5; }
+  .badge.off { color: #6b7280; background: #f3f4f6; }
+  .badge.cond { color: #1d4ed8; background: #dbeafe; }
+  .sw { border: 0; background: transparent; padding: 2px 4px; font-size: 12px; color: var(--muted); }
+  .empty { padding: 42px 18px; text-align: center; color: var(--muted); }
+
+  .tabs { margin-left: auto; display: flex; gap: 3px; background: var(--soft); padding: 3px; border-radius: 8px; }
+  .tab { border: 0; background: transparent; padding: 5px 12px; font-size: 12px; border-radius: 6px; }
+  .tab.on { background: var(--panel); color: var(--primary); font-weight: 600; box-shadow: var(--shadow); }
+  .detail-body { padding: 16px 18px; min-height: 480px; }
+  .panel-foot { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+  .panel-foot .status { flex: 1; font-size: 12px; color: var(--muted); }
+  .panel-foot .status.ok { color: var(--completed); }
+  .panel-foot .status.err { color: var(--failed); }
+
+  .form-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+  .fld label { display: block; color: var(--muted); font-size: 11.5px; margin-bottom: 5px; }
+  .fld input, .fld select { width: 100%; }
+  .fld.check { display: flex; align-items: center; gap: 8px; padding-top: 20px; }
+  .fld.check label { margin: 0; color: var(--text); font-size: 13px; }
+  .section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+    letter-spacing: .8px; margin: 6px 0 12px; display: flex; align-items: center; gap: 10px; }
+  .section-title .hint { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11px; }
+
+  .target { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+  .target-head { padding: 9px 12px; background: var(--soft); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px; }
+  .target-head .idx { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .target-head .svc { font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .target-body { padding: 12px; }
+  .tgrid { display: grid; grid-template-columns: 2fr .7fr .7fr 1.2fr; gap: 10px; }
+  .tgrid .fld label { font-size: 11px; }
+  .cond-box { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 11px; }
+  .cond-title { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .cond { display: grid; grid-template-columns: .9fr 1.2fr 1fr 1.6fr auto; gap: 7px; margin-bottom: 7px; align-items: center; }
+  .cond input, .cond select { width: 100%; padding: 5px 7px; font-size: 12px; }
+  .cond-hint { font-size: 11px; color: var(--muted); margin-top: 5px; }
+  .add-line { margin-top: 10px; }
+
+  textarea { width: 100%; min-height: 430px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; line-height: 1.55; background: var(--soft); padding: 12px; }
+  .json-actions { display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: 12px; }
+  #jsonMsg { color: var(--muted); }
+  #jsonMsg.err { color: var(--failed); }
+  .err-list { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: 8px;
+    padding: 10px 14px; font-size: 12px; margin-bottom: 12px; }
+  .err-list ul { margin: 6px 0 0; padding-left: 18px; }
+  .toast { position: fixed; right: 22px; bottom: 22px; padding: 11px 16px; border-radius: 10px;
+    background: #111827; color: #fff; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.18);
+    opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; max-width: 420px; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.ok { background: #065f46; }
+  .toast.err { background: #991b1b; }
+
+  @media (max-width: 980px) {
+    .grid { grid-template-columns: 1fr; }
+    .form-grid, .tgrid { grid-template-columns: repeat(2, 1fr); }
+    .cond { grid-template-columns: repeat(2, 1fr) auto; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">SF</div>
+    <div class="brand">
+      <h1>Flow Configuration · Flow Config</h1>
+      <p>Edit tag → downstream service mappings; once saved, the flow-agent in each Pod hot-reloads them into the local proxy</p>
+    </div>
+    <nav class="nav"><a href="index.html">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html">Test Launch</a><a href="ops.html">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html" class="on">Flow Configuration</a><a href="resume.html">Resume Control</a></div></div></nav>
+    <div class="top-actions">
+      <span class="conn"><i class="dot" id="connDot"></i><span id="connText">Connecting…</span></span>
+      <span class="ver mono" id="verBadge">version —</span>
+      <button class="primary" id="saveBtn">Save and Deploy</button>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" hidden>
+    <span><b>Demo Data</b>: Backend not connected; showing built-in sample routes, so saving and deploying is unavailable. After deployment, start flow-engine with <code>-config-center-url</code> and visit its <code>/config</code> to connect to the real config center.</span>
+    <button id="noticeClose" title="Close">×</button>
+  </div>
+
+  <section class="toolbar">
+    <label>Config Key
+      <select id="keySel">
+        <option value="routes-k8s">routes-k8s (K8s Cluster)</option>
+        <option value="routes">routes (Local Config Center)</option>
+      </select>
+    </label>
+    <button id="reloadBtn">Reload</button>
+    <button id="exportBtn">Export JSON</button>
+    <span class="sep"></span>
+    <div class="chain-wrap">
+      <span class="chain-label">Chain Preview · Ordered by the routing table, for reference only; the actual chain is determined by the tag emitted by the business logic</span>
+      <div class="chain" id="chain"></div>
+    </div>
+  </section>
+
+  <main class="grid">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Route List</h2><span class="count" id="routeCount">0</span>
+        <span class="spacer"></span>
+        <button class="mini" id="addRouteBtn">+ Add tag</button>
+      </div>
+      <div class="filters">
+        <div class="search"><span>⌕</span><input id="searchInput" placeholder="Search tag or service name…"></div>
+      </div>
+      <div class="route-list" id="routeList"><div class="empty">Loading…</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 id="editorTitle">Edit Route</h2>
+        <div class="tabs">
+          <button class="tab on" data-tab="form">Form</button>
+          <button class="tab" data-tab="json">JSON Source</button>
+        </div>
+      </div>
+      <div class="detail-body">
+        <div id="errBox"></div>
+        <div id="formView">
+          <div class="form-grid">
+            <div class="fld"><label>Output Tag (tag)</label><input id="fTag" data-bind="root:tag" placeholder="info"></div>
+            <div class="fld"><label>Timeout (timeout_ms)</label><input type="number" min="0" data-bind="root:timeout_ms"></div>
+            <div class="fld"><label>Retries (retries)</label><input type="number" min="0" data-bind="root:retries"></div>
+            <div class="fld check"><input type="checkbox" id="fEnabled" data-bind="root:enabled"><label for="fEnabled">Enable this route</label></div>
+          </div>
+          <div class="section-title">Downstream Targets <span class="hint">Matched in order; the first matching conditional target wins, enabling conditional branches</span></div>
+          <div id="targets"></div>
+          <button class="mini add-line" id="addTargetBtn">+ Add Target</button>
+        </div>
+        <div id="jsonView" hidden>
+          <textarea id="jsonText" spellcheck="false"></textarea>
+          <div class="json-actions">
+            <button id="applyJsonBtn">Parse and Apply to Form</button>
+            <span id="jsonMsg">Edit the entire routing table directly; the content here takes precedence when saving</span>
+          </div>
+        </div>
+      </div>
+      <div class="panel-foot">
+        <button id="resetBtn">Discard Changes</button>
+        <span class="status" id="statusText">No changes</span>
+        <button class="primary" id="saveBtn2">Save and Deploy</button>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const OPS = ["eq","ne","contains","prefix","suffix","regex","in","not_in","exists","not_exists"];
+const OP_NAMES = {eq:"Equals",ne:"Not Equals",contains:"Contains",prefix:"Prefix",suffix:"Suffix",regex:"Regex",in:"In Set",not_in:"Not In Set",exists:"Exists",not_exists:"Not Exists"};
+const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
+
+const DEMO_ROUTES = [
+  {tag:"info",targets:[{service:"info-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/processInfo"}],timeout_ms:15000,retries:0,enabled:true},
+  {tag:"infoInfo",targets:[{service:"fusion-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/processInfo"}],timeout_ms:15000,retries:0,enabled:true},
+  {tag:"fusion-suggestion",targets:[{service:"info-assessment-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/assessSuggestion"}],timeout_ms:15000,retries:0,enabled:true},
+  {tag:"decision",targets:[{service:"fusion-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/fuseDecision"}],timeout_ms:15000,retries:0,enabled:true},
+  {tag:"fusion-info",targets:[{service:"info-assessment-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/publishInfo",match:[{source:"header",name:"x-fanout",op:"eq",value:"assessment"}]},{service:"branch-service.default.svc.cluster.local",port:8080,weight:100,rewrite:"/distributeInfo",match:[{source:"header",name:"x-fanout",op:"eq",value:"distribution"}]}],timeout_ms:15000,retries:0,enabled:true}
+];
+
+const state = { key:"routes-k8s", routes:[], original:"", version:0, selected:0, offline:false, tab:"form", query:"", dirty:false };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const short = s => String(s||"").split(".")[0] || "—";
+
+function normalize(arr) {
+  return (Array.isArray(arr) ? arr : []).map(r => ({
+    tag: String(r.tag || ""),
+    enabled: r.enabled !== false,
+    timeout_ms: Number(r.timeout_ms) || 15000,
+    retries: Number(r.retries) || 0,
+    targets: (Array.isArray(r.targets) ? r.targets : []).map(t => ({
+      service: String(t.service || ""),
+      port: Number(t.port) || 8080,
+      weight: Number(t.weight) || 100,
+      rewrite: String(t.rewrite || ""),
+      match: (Array.isArray(t.match) ? t.match : []).map(c => {
+        const o = { source: c.source || "header", name: String(c.name || ""), op: c.op || "eq" };
+        if (Array.isArray(c.values)) o.values = c.values;
+        else o.value = String(c.value || "");
+        return o;
+      })
+    }))
+  }));
+}
+
+function clean(routes) {
+  return routes.map(r => ({
+    tag: r.tag,
+    targets: r.targets.map(t => {
+      const x = { service: t.service, port: Number(t.port)||8080, weight: Number(t.weight)||100 };
+      if (t.rewrite) x.rewrite = t.rewrite;
+      if (t.match && t.match.length) x.match = t.match.map(c => {
+        const y = {};
+        if (c.source && c.source !== "header") y.source = c.source;
+        y.name = c.name; y.op = c.op;
+        if (c.op === "in" || c.op === "not_in") y.values = c.values || [];
+        else if (c.value !== undefined && c.value !== "") y.value = c.value;
+        return y;
+      });
+      return x;
+    }),
+    timeout_ms: Number(r.timeout_ms)||0,
+    retries: Number(r.retries)||0,
+    enabled: !!r.enabled
+  }));
+}
+
+function setOffline(on, msg) {
+  state.offline = on;
+  $("notice").hidden = !on;
+  $("connDot").className = "dot " + (on ? "off" : "on");
+  $("connText").textContent = on ? "Demo Data (Backend Not Connected)" : "Connected to Config Center";
+  $("saveBtn").disabled = on; $("saveBtn2").disabled = on;
+  if (on && msg) console.warn("config center unavailable:", msg);
+}
+
+function markDirty() {
+  state.dirty = true;
+  $("statusText").textContent = "Unsaved changes";
+  $("statusText").className = "status";
+}
+
+function markClean(v) {
+  state.dirty = false;
+  state.version = v ?? state.version;
+  state.original = JSON.stringify(state.routes);
+  $("verBadge").textContent = state.offline ? "demo" : "version " + state.version;
+  $("statusText").textContent = "Saved";
+  $("statusText").className = "status ok";
+}
+
+async function load() {
+  if (FORCE_DEMO) { useDemo(); return; }
+  try {
+    const r = await fetch("/api/v1/configs/" + encodeURIComponent(state.key), { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const e = await r.json();
+    state.routes = normalize(e.data);
+    state.version = e.version || 0;
+    setOffline(false);
+    state.selected = Math.min(state.selected, Math.max(0, state.routes.length - 1));
+    markClean(state.version);
+    renderAll();
+  } catch (err) {
+    useDemo(err.message);
+  }
+}
+
+function useDemo(msg) {
+  state.routes = normalize(clone(DEMO_ROUTES));
+  state.version = 0;
+  state.selected = 0;
+  setOffline(true, msg);
+  markClean(0);
+  renderAll();
+}
+
+function renderChain() {
+  const nodes = state.routes.map((r, i) => {
+    const svc = r.targets.length ? short(r.targets[0].service) : "—";
+    return `<div class="chain-node ${r.enabled ? "" : "off"}" data-i="${i}" title="${esc(r.targets.map(t=>t.service).join(" / "))}">
+      <b>${esc(r.tag || "?")}</b> → ${esc(svc)}</div>`;
+  });
+  $("chain").innerHTML = nodes.join('<span class="chain-arrow">›</span>') || '<span style="color:var(--muted);font-size:12px">No routes</span>';
+  $("chain").querySelectorAll(".chain-node").forEach(el => el.onclick = () => {
+    state.selected = +el.dataset.i; renderAll(); window.scrollTo({top:0, behavior:"smooth"});
+  });
+}
+
+function renderList() {
+  const q = state.query.trim().toLowerCase();
+  const items = state.routes.map((r, i) => ({r, i})).filter(({r}) =>
+    !q || r.tag.toLowerCase().includes(q) || r.targets.some(t => t.service.toLowerCase().includes(q)));
+  $("routeCount").textContent = items.length;
+  if (!items.length) { $("routeList").innerHTML = '<div class="empty">No matching routes</div>'; return; }
+  $("routeList").innerHTML = items.map(({r, i}) => {
+    const conds = r.targets.reduce((n, t) => n + (t.match ? t.match.length : 0), 0);
+    const svc = r.targets.length ? short(r.targets[0].service) : "No targets configured";
+    return `<div class="route ${state.selected === i ? "sel" : ""}" data-i="${i}">
+      <div class="main">
+        <div class="tag mono">${esc(r.tag || "(empty tag)")}</div>
+        <div class="sub">${r.targets.length} targets · ${esc(svc)}${r.targets.length > 1 ? " …" : ""}</div>
+      </div>
+      ${conds ? `<span class="badge cond">Conditions: ${conds}</span>` : ""}
+      <button class="sw" data-sw="${i}" title="Enable/Disable">${r.enabled ? "● Enabled" : "○ Disabled"}</button>
+      <span class="badge ${r.enabled ? "on" : "off"}">${r.enabled ? "on" : "off"}</span>
+    </div>`;
+  }).join("");
+  $("routeList").querySelectorAll(".route").forEach(el => el.onclick = ev => {
+    if (ev.target.dataset.sw !== undefined) return;
+    state.selected = +el.dataset.i; renderAll();
+  });
+  $("routeList").querySelectorAll("[data-sw]").forEach(btn => btn.onclick = ev => {
+    ev.stopPropagation();
+    const i = +btn.dataset.sw;
+    state.routes[i].enabled = !state.routes[i].enabled;
+    markDirty(); renderAll();
+  });
+}
+
+function condRow(c, ti, ci) {
+  const val = c.values ? c.values.join(",") : (c.value || "");
+  const needsValue = c.op !== "exists" && c.op !== "not_exists";
+  return `<div class="cond">
+    <select data-bind="c:${ti}:${ci}:source" title="Field Source">
+      <option value="header" ${c.source === "header" ? "selected" : ""}>header</option>
+      <option value="body" ${c.source === "body" ? "selected" : ""}>body</option>
+    </select>
+    <input data-bind="c:${ti}:${ci}:name" value="${esc(c.name)}" placeholder="Field name">
+    <select data-bind="c:${ti}:${ci}:op" title="Match Operation">
+      ${OPS.map(op => `<option value="${op}" ${c.op === op ? "selected" : ""}>${op} · ${OP_NAMES[op]}</option>`).join("")}
+    </select>
+    <input data-bind="c:${ti}:${ci}:value" value="${esc(val)}" ${needsValue ? "" : "disabled"}
+      placeholder="${c.op === "in" || c.op === "not_in" ? "Separate multiple values with commas" : "Match value"}">
+    <button class="mini danger" data-delcond="${ti}:${ci}" title="Delete Condition">×</button>
+  </div>`;
+}
+
+function targetCard(t, ti) {
+  const conds = t.match || [];
+  return `<div class="target">
+    <div class="target-head">
+      <span class="idx">#${ti + 1}</span>
+      <span class="svc mono">${esc(t.service || "(service not set)")}</span>
+      ${conds.length ? `<span class="badge cond">Conditions: ${conds.length}</span>` : ""}
+      <button class="mini" data-move="${ti}:-1" title="Move Up">↑</button>
+      <button class="mini" data-move="${ti}:1" title="Move Down">↓</button>
+      <button class="mini danger" data-deltarget="${ti}" title="Delete Target">Delete</button>
+    </div>
+    <div class="target-body">
+      <div class="tgrid">
+        <div class="fld"><label>service (K8s DNS or address)</label><input data-bind="t:${ti}:service" value="${esc(t.service)}" placeholder="algorithm-service.default.svc.cluster.local"></div>
+        <div class="fld"><label>port</label><input type="number" min="1" max="65535" data-bind="t:${ti}:port" value="${t.port}"></div>
+        <div class="fld"><label>weight</label><input type="number" min="0" max="100" data-bind="t:${ti}:weight" value="${t.weight}"></div>
+        <div class="fld"><label>rewrite (prefix_rewrite)</label><input data-bind="t:${ti}:rewrite" value="${esc(t.rewrite)}" placeholder="/processInfo"></div>
+      </div>
+      <div class="cond-box">
+        <div class="cond-title">Match Conditions (multiple conditions within the same target are combined with AND)
+          <button class="mini" data-addcond="${ti}">+ Add Condition</button></div>
+        ${conds.length ? conds.map((c, ci) => condRow(c, ti, ci)).join("") : '<div class="cond-hint">No conditions → serves as the default target; recommended as the last entry</div>'}
+        ${conds.length ? '<div class="cond-hint">When source=body, the Go proxy extracts top-level JSON fields into internal headers before matching</div>' : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderEditor() {
+  const r = state.routes[state.selected];
+  if (!r) {
+    $("editorTitle").textContent = "Edit Route";
+    $("formView").innerHTML = '<div class="empty">No routes to edit on the left. Click "+ Add tag" to get started.</div>';
+    $("jsonText").value = "[]";
+    return;
+  }
+  $("editorTitle").textContent = "Edit " + (r.tag || "(empty tag)");
+  $("fTag").value = r.tag;
+  $("fEnabled").checked = r.enabled;
+  document.querySelector('[data-bind="root:timeout_ms"]').value = r.timeout_ms;
+  document.querySelector('[data-bind="root:retries"]').value = r.retries;
+  $("targets").innerHTML = r.targets.length
+    ? r.targets.map((t, i) => targetCard(t, i)).join("")
+    : '<div class="empty">No downstream targets yet. Click the button below to add one.</div>';
+  $("jsonText").value = JSON.stringify(clean(state.routes), null, 2);
+  $("jsonMsg").textContent = "Edit the entire routing table directly; the content here takes precedence when saving";
+  $("jsonMsg").className = "";
+
+  document.querySelectorAll("#formView [data-bind]").forEach(el => {
+    const handler = () => applyBind(el);
+    el.addEventListener("input", handler);
+    el.addEventListener("change", handler);
+  });
+  $("targets").querySelectorAll("[data-addcond]").forEach(b => b.onclick = () => {
+    const ti = +b.dataset.addcond;
+    state.routes[state.selected].targets[ti].match.push({source:"header", name:"", op:"eq", value:""});
+    markDirty(); renderEditor(); renderList(); renderChain();
+  });
+  $("targets").querySelectorAll("[data-delcond]").forEach(b => b.onclick = () => {
+    const [ti, ci] = b.dataset.delcond.split(":").map(Number);
+    state.routes[state.selected].targets[ti].match.splice(ci, 1);
+    markDirty(); renderEditor(); renderList(); renderChain();
+  });
+  $("targets").querySelectorAll("[data-deltarget]").forEach(b => b.onclick = () => {
+    const ti = +b.dataset.deltarget;
+    if (state.routes[state.selected].targets.length <= 1) { toast("At least one target is required", "err"); return; }
+    state.routes[state.selected].targets.splice(ti, 1);
+    markDirty(); renderEditor(); renderList(); renderChain();
+  });
+  $("targets").querySelectorAll("[data-move]").forEach(b => b.onclick = () => {
+    const [ti, d] = b.dataset.move.split(":").map(Number);
+    const arr = state.routes[state.selected].targets;
+    const j = ti + d;
+    if (j < 0 || j >= arr.length) return;
+    [arr[ti], arr[j]] = [arr[j], arr[ti]];
+    markDirty(); renderEditor(); renderList(); renderChain();
+  });
+}
+
+function applyBind(el) {
+  const p = el.dataset.bind.split(":");
+  const r = state.routes[state.selected];
+  if (!r) return;
+  const v = el.type === "checkbox" ? el.checked : el.value;
+  if (p[0] === "root") {
+    if (p[1] === "enabled") r.enabled = !!v;
+    else if (p[1] === "timeout_ms" || p[1] === "retries") r[p[1]] = Number(v) || 0;
+    else r[p[1]] = String(v);
+  } else if (p[0] === "t") {
+    const t = r.targets[+p[1]];
+    if (!t) return;
+    if (p[2] === "port" || p[2] === "weight") t[p[2]] = Number(v) || 0;
+    else t[p[2]] = String(v);
+  } else if (p[0] === "c") {
+    const t = r.targets[+p[1]];
+    const c = t && t.match[+p[2]];
+    if (!c) return;
+    if (p[3] === "value") {
+      if (c.op === "in" || c.op === "not_in") { c.values = String(v).split(",").map(s => s.trim()).filter(Boolean); delete c.value; }
+      else { c.value = String(v); delete c.values; }
+    } else if (p[3] === "op") {
+      c.op = String(v);
+      if (c.op !== "in" && c.op !== "not_in") { delete c.values; if (c.value === undefined) c.value = ""; }
+      else { if (!c.values) c.values = c.value ? [c.value] : []; delete c.value; }
+    } else c[p[3]] = String(v);
+  }
+  markDirty();
+  if (p[0] === "root" && p[1] === "tag") { $("editorTitle").textContent = "Edit " + (r.tag || "(empty tag)"); renderList(); renderChain(); }
+  if (p[0] === "root" && p[1] === "enabled") { renderList(); renderChain(); }
+  if (p[0] === "t" && p[2] === "service") { renderList(); renderChain(); }
+  if (p[0] === "c" && p[3] === "op") renderEditor();
+}
+
+function renderAll() { renderChain(); renderList(); renderEditor(); }
+
+function switchTab(tab) {
+  if (tab === state.tab) return;
+  if (state.tab === "json" && tab === "form") {
+    try {
+      const parsed = JSON.parse($("jsonText").value);
+      if (JSON.stringify(parsed) !== JSON.stringify(clean(state.routes))) {
+        state.routes = normalize(parsed);
+        state.selected = Math.min(state.selected, Math.max(0, state.routes.length - 1));
+        markDirty();
+      }
+    } catch (e) { $("jsonMsg").textContent = "Unable to parse JSON; keeping the original data when switching back to the form: " + e.message; $("jsonMsg").className = "err"; }
+  }
+  state.tab = tab;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  $("formView").hidden = tab !== "form";
+  $("jsonView").hidden = tab !== "json";
+  if (tab === "json") $("jsonText").value = JSON.stringify(clean(state.routes), null, 2);
+  else renderEditor();
+}
+
+function validate(routes) {
+  const errs = [];
+  if (!Array.isArray(routes) || !routes.length) return ["The routing table cannot be empty"];
+  const seen = new Set();
+  routes.forEach((r, i) => {
+    const tag = String(r.tag || "").trim();
+    if (!tag) errs.push(`Entry ${i+1}: tag cannot be empty`);
+    else if (!/^[A-Za-z0-9_.-]+$/.test(tag)) errs.push(`tag "${tag}" contains invalid characters (only letters, digits, _ . - are allowed)`);
+    else if (seen.has(tag)) errs.push(`tag "${tag}" is duplicated`);
+    seen.add(tag);
+    const label = tag || `Entry ${i+1}`;
+    if (!Array.isArray(r.targets) || !r.targets.length) errs.push(`${label}: at least one downstream target is required`);
+    (r.targets || []).forEach((t, j) => {
+      if (!String(t.service || "").trim()) errs.push(`${label} target ${j+1}: service cannot be empty`);
+      const p = Number(t.port) || 0;
+      if (p < 1 || p > 65535) errs.push(`${label} target ${j+1}: port must be between 1 and 65535`);
+      (t.match || []).forEach((c, k) => {
+        if (!String(c.name || "").trim()) errs.push(`${label} target ${j+1} condition ${k+1}: name cannot be empty`);
+        if (!OPS.includes(c.op)) errs.push(`${label} target ${j+1} condition ${k+1}: op "${c.op}" is not supported`);
+        if ((c.op === "in" || c.op === "not_in") && !(c.values || []).length)
+          errs.push(`${label} target ${j+1} condition ${k+1}: in/not_in requires at least one value`);
+      });
+    });
+  });
+  return errs;
+}
+
+function showErrors(errs) {
+  $("errBox").innerHTML = errs.length
+    ? `<div class="err-list"><b>Please fix the following ${errs.length} issues first</b><ul>${errs.slice(0, 12).map(e => `<li>${esc(e)}</li>`).join("")}</ul>${errs.length > 12 ? `<div>…and ${errs.length - 12} more</div>` : ""}</div>`
+    : "";
+  if (errs.length) $("statusText").textContent = "Validation failed";
+}
+
+async function save() {
+  if (state.offline) { toast("Cannot save in demo data mode; connect to the backend first", "err"); return; }
+  let routes = state.routes;
+  if (state.tab === "json") {
+    try { routes = normalize(JSON.parse($("jsonText").value)); }
+    catch (e) { toast("JSON parse failed: " + e.message, "err"); return; }
+  }
+  const errs = validate(routes);
+  showErrors(errs);
+  if (errs.length) { toast("Validation failed; nothing was saved", "err"); return; }
+  const payload = clean(routes);
+  const btn = $("saveBtn"); btn.disabled = true;
+  try {
+    const r = await fetch("/api/v1/configs/" + encodeURIComponent(state.key), {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 160));
+    const e = await r.json();
+    state.routes = normalize(e.data);
+    state.version = e.version;
+    state.selected = Math.min(state.selected, Math.max(0, state.routes.length - 1));
+    markClean(e.version);
+    renderAll();
+    toast(`Saved version=${e.version}; the flow-agent in each Pod will hot-reload within seconds`, "ok");
+  } catch (err) {
+    toast("Save failed: " + err.message, "err");
+    $("statusText").textContent = "Save failed";
+    $("statusText").className = "status err";
+  } finally { btn.disabled = state.offline; $("saveBtn2").disabled = state.offline; }
+}
+
+function exportJSON() {
+  const data = state.tab === "json" ? $("jsonText").value : JSON.stringify(clean(state.routes), null, 2);
+  const blob = new Blob([data], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = state.key + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+let toastTimer;
+function toast(msg, kind) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "toast show" + (kind ? " " + kind : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast"; }, 4200);
+}
+
+$("keySel").onchange = e => { state.key = e.target.value; load(); };
+$("reloadBtn").onclick = () => load();
+$("exportBtn").onclick = exportJSON;
+$("saveBtn").onclick = save;
+$("saveBtn2").onclick = save;
+$("noticeClose").onclick = () => { $("notice").hidden = true; };
+$("searchInput").oninput = e => { state.query = e.target.value; renderList(); };
+$("resetBtn").onclick = () => {
+  if (state.original) state.routes = normalize(JSON.parse(state.original));
+  state.selected = Math.min(state.selected, Math.max(0, state.routes.length - 1));
+  markClean(state.version); renderAll(); showErrors([]); toast("Changes discarded", "");
+};
+$("addRouteBtn").onclick = () => {
+  let n = 1, tag;
+  do { tag = "new-tag-" + n++; } while (state.routes.some(r => r.tag === tag));
+  state.routes.push({ tag, enabled: true, timeout_ms: 15000, retries: 0,
+    targets: [{ service: "", port: 8080, weight: 100, rewrite: "", match: [] }] });
+  state.selected = state.routes.length - 1;
+  markDirty(); renderAll(); $("fTag").focus(); $("fTag").select();
+};
+$("addTargetBtn").onclick = () => {
+  const r = state.routes[state.selected];
+  if (!r) return;
+  r.targets.push({ service: "", port: 8080, weight: 100, rewrite: "", match: [] });
+  markDirty(); renderEditor(); renderList(); renderChain();
+};
+$("applyJsonBtn").onclick = () => {
+  try {
+    const parsed = JSON.parse($("jsonText").value);
+    state.routes = normalize(parsed);
+    state.selected = Math.min(state.selected, Math.max(0, state.routes.length - 1));
+    markDirty(); renderList(); renderChain(); renderEditor();
+    $("jsonMsg").textContent = "Applied to the form (not yet saved to the config center)";
+    $("jsonMsg").className = "";
+    toast("JSON applied to the form", "ok");
+  } catch (e) { $("jsonMsg").textContent = "JSON parse failed: " + e.message; $("jsonMsg").className = "err"; }
+};
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+
+load();
+</script>
+</body>
+</html>

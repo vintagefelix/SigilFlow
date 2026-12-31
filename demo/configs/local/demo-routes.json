@@ -1,0 +1,37 @@
+[
+  {
+    "tag": "info",
+    "targets": [{ "service": "127.0.0.1", "port": 8082, "weight": 100, "rewrite": "/processInfo" }],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "infoInfo",
+    "targets": [{ "service": "127.0.0.1", "port": 8083, "weight": 100, "rewrite": "/review" }],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "r3plus",
+    "targets": [{ "service": "127.0.0.1", "port": 8084, "weight": 100, "rewrite": "/processInfo" }],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "rhqb",
+    "targets": [{ "service": "127.0.0.1", "port": 8085, "weight": 100, "rewrite": "/sendQB" }],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  },
+  {
+    "tag": "complete",
+    "targets": [{ "service": "127.0.0.1", "port": 18090, "weight": 100, "rewrite": "/api/v1/flow/complete" }],
+    "timeout_ms": 5000,
+    "retries": 2,
+    "enabled": true
+  }
+]

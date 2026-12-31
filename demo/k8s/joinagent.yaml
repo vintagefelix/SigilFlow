@@ -1,0 +1,96 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: joinagent
+  labels:
+    app: joinagent
+spec:
+  # The two linear five-tag chains have no fan-in/fan-out, so joinagent is no
+  # longer part of the demo flows. It is kept at zero replicas for reference
+  # (the fan-in/fan-out code and binary remain available) and receives no traffic.
+  replicas: 0
+  selector:
+    matchLabels:
+      app: joinagent
+  template:
+    metadata:
+      labels:
+        app: joinagent
+    spec:
+      containers:
+        - name: joinagent
+          image: sigilflow:1.4.8
+          imagePullPolicy: IfNotPresent
+          command: ["/joinagent"]
+          args:
+            - -http=0.0.0.0:18086
+            - -proxy=http://127.0.0.1:10000
+            - -brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
+            - -topic=flow-trace-events
+            - -group=flow-joinagent
+            - -offset=first
+            - -join-timeout=10m
+            - -client-timeout=30s
+            - -state=/var/lib/joinagent/state.json
+          ports:
+            - name: http
+              containerPort: 18086
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/joinagent
+        - name: flow-agent
+          image: sigilflow:1.4.8
+          imagePullPolicy: IfNotPresent
+          command: ["/flow-agent"]
+          args:
+            - -routes=/etc/flow/routes.json
+            - -proxy=:10000
+            - -collector=127.0.0.1:18081
+            - -sink=kafka
+            - -kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
+            - -pod=joinagent
+            - -poll=3s
+            - -config-url=http://nacos.default.svc.cluster.local:8848/nacos
+            - -config-key=routes-k8s
+          env:
+            - name: CONFIG_CENTER_BACKEND
+              value: nacos
+            - name: NACOS_GROUP
+              value: DEFAULT_GROUP
+          volumeMounts:
+            - name: routes
+              mountPath: /etc/flow
+              readOnly: true
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: routes
+          configMap: { name: demo-flow-routes }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: joinagent
+  labels:
+    app: joinagent
+spec:
+  selector:
+    app: joinagent
+  ports:
+    - name: http
+      port: 18086
+      targetPort: http

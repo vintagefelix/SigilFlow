@@ -1,0 +1,2200 @@
+<!doctype html>
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<title>Flow Tracking · Flow Engine</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --panel: #ffffff; --text: #1f2937; --muted: #6b7280;
+    --border: #e5e7eb; --soft: #f9fafb; --primary: #2563eb;
+    --running: #f59e0b; --completed: #10b981; --failed: #ef4444; --calling: #3b82f6;
+    --merged: #7c3aed;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 4px 14px rgba(16,24,40,.04);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding-bottom: 34px; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  /* Layout, topbar, brand and nav are shared: see common.css. */
+  .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--completed); box-shadow: 0 0 0 3px rgba(16,185,129,.14); }
+  .dot.off { background: var(--running); }
+  button, .chip { font: inherit; cursor: pointer; border: 1px solid var(--border); background: var(--panel);
+    color: var(--text); border-radius: 8px; padding: 7px 12px; transition: .15s; }
+  button:hover, .chip:hover { border-color: #c7d2fe; color: var(--primary); }
+  .toggle { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .toggle input { accent-color: var(--primary); }
+  .notice { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; border-radius: 10px;
+    padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; }
+  .notice code { background: #fef3c7; padding: 1px 5px; border-radius: 4px; }
+
+  .toast-stack { position: fixed; top: 76px; right: 20px; z-index: 60; display: flex;
+    flex-direction: column; gap: 8px; pointer-events: none; }
+  .toast { display: flex; align-items: center; gap: 9px; max-width: 380px; padding: 10px 14px;
+    border-radius: 10px; background: #1f2937; color: #fff; font-size: 13px; line-height: 1.4;
+    box-shadow: 0 10px 30px rgba(15,23,42,.25); animation: toast-in .2s ease-out; }
+  .toast.ok { background: #047857; }
+  .toast.err { background: #b91c1c; }
+  .toast .spin { width: 13px; height: 13px; flex: none; border: 2px solid rgba(255,255,255,.35);
+    border-top-color: #fff; border-radius: 50%; animation: toast-spin .8s linear infinite; }
+  @keyframes toast-spin { to { transform: rotate(360deg); } }
+  @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+  .manual-badge { display:inline-flex; align-items:center; gap:6px; color:#92400e; background:#fef3c7;
+    border:1px solid #fcd34d; border-radius:20px; padding:5px 10px; font-size:11.5px; font-weight:700;
+    text-decoration:none; white-space:nowrap; }
+  .manual-badge:hover { background:#fde68a; color:#78350f; }
+  .manual-badge b { font-size:13px; }
+  /* One-line status bar pinned to the bottom; the old seven stat cards used
+     to occupy a full row above the task list. */
+  .statusbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    display: flex; align-items: center; min-height: 34px; overflow-x: auto;
+    background: rgba(255,255,255,.97); border-top: 1px solid var(--border);
+    box-shadow: 0 -2px 12px rgba(15,23,42,.06); }
+  .statusbar .sb-item { display: inline-flex; align-items: center; gap: 6px; flex: none;
+    padding: 0 13px; height: 33px; border-right: 1px solid var(--border);
+    color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+  .statusbar .sb-item:first-child { padding-left: 18px; }
+  .statusbar .sb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c); flex: none; }
+  .statusbar .sb-item b { color: var(--c); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .statusbar .sb-note { margin-left: auto; padding: 0 16px; color: #9ca3af; font-size: 11px; white-space: nowrap; }
+
+  /* Viewport-height split: the left column shows all 10 paginated task rows
+     without scrolling; the right column owns the only scrollbar (diagram +
+     Call Details). 64px topbar + 20px bottom margin + 34px statusbar = 118px. */
+  .grid { display: grid; grid-template-columns: minmax(420px, 40%) minmax(0, 1fr);
+    gap: 16px; align-items: stretch; height: calc(100vh - 118px); min-height: 540px; }
+  .panel { min-width: 0; min-height: 0; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 13px; box-shadow: var(--shadow); }
+  .panel-head { flex: none; padding: 9px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+  .panel-head h2 { margin: 0; font-size: 15px; }
+  .count { color: var(--muted); font-size: 12px; background: var(--soft); padding: 2px 8px; border-radius: 20px; }
+
+  .filters { flex: none; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); }
+  .search { flex: 1 1 100%; position: relative; }
+  .search input { width: 100%; padding: 5px 10px 5px 28px; border: 1px solid var(--border); border-radius: 8px;
+    outline: none; font: inherit; font-size: 12px; background: var(--soft); }
+  .search input:focus { border-color: var(--primary); background: #fff; }
+  .search span { position: absolute; left: 10px; top: 4px; color: var(--muted); }
+  .chip { padding: 3px 8px; font-size: 11px; border-radius: 20px; }
+  .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .filter-field { padding: 3px 7px; font: inherit; font-size: 11px;
+    border: 1px solid var(--border); border-radius: 20px; background: var(--panel); color: var(--text);
+    outline: none; max-width: 150px; }
+  .filter-field:focus { border-color: var(--primary); }
+  .time-range { display: inline-flex; align-items: center; gap: 6px; }
+  .time-range .filter-field { max-width: 140px; }
+  .time-range[hidden] { display: none !important; }
+
+  /* Five rows share the left panel height; with fewer rows the extra space
+     stays empty at the bottom instead of inflating each row. overflow:auto is
+     only a fallback for very short windows. */
+  .task-list { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column;
+    justify-content: flex-start; }
+  /* The list shows 5 tasks at a time; the pager keeps every task reachable. */
+  .pager { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 7px 14px; border-top: 1px solid var(--border); background: var(--soft); }
+  .pager[hidden] { display: none !important; }
+  .pager button { padding: 4px 9px; font-size: 12px; border-radius: 7px; min-width: 30px; }
+  .pager button.cur { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .pager button:disabled { opacity: .4; cursor: default; }
+  .pager .page-gap { color: var(--muted); padding: 0 2px; }
+  .pager .page-range { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  /* Cap row height so 1–4 tasks never stretch into tall cards; 5 tasks still
+     fill the panel at the same comfortable height. */
+  .task { flex: 1 1 0; max-height: 112px; display: flex; flex-direction: column; justify-content: center;
+    padding: 9px 14px; border-bottom: 1px solid var(--border); cursor: pointer; transition: .12s; }
+  .task:hover { background: var(--soft); }
+  .task.sel { background: #eff6ff; box-shadow: inset 3px 0 0 var(--primary); }
+  .task .row1 { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+  /* Global sequence number: keeps counting across pages of the filtered list. */
+  .task .idx { flex: none; min-width: 22px; padding-top: 1px; color: var(--muted);
+    font-size: 11.5px; text-align: right; }
+  .task .row1 .badge { margin-top: 1px; }
+  .task .tid { flex: 1 1 auto; min-width: 0; font-weight: 650; font-size: 12.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+  .task .row-flags { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .task .row2 { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px;
+    color: var(--muted); font-size: 11px; line-height: 1.25; }
+  .task .row2 > span:not(.ago):not(.mini-bar) { flex: none; white-space: nowrap; }
+  .task .cur { color: var(--primary); font-weight: 600; }
+  .task .ago { flex: none; margin-left: auto; white-space: nowrap; }
+  /* Compact progress indicator inline with Step; no full-width row bars. */
+  .task .mini-bar { flex: none; width: 34px; height: 4px; border-radius: 99px;
+    background: #e8edf5; overflow: hidden; }
+  .task .mini-bar > i { display: block; height: 100%; border-radius: 99px;
+    background: var(--c, var(--primary)); transition: width .3s; }
+  .badge { font-size: 10px; padding: 1px 6px; border-radius: 20px; font-weight: 600; white-space: nowrap; flex: none; }
+  .badge.running { color: #b45309; background: #fef3c7; }
+  .badge.awaiting { color: #92400e; background: #fde68a; }
+  .badge.completed { color: #047857; background: #d1fae5; }
+  .badge.failed { color: #b91c1c; background: #fee2e2; }
+  .badge.calling { color: #1d4ed8; background: #dbeafe; }
+  .badge.ok { color: #047857; background: #d1fae5; }
+  .badge.error { color: #b91c1c; background: #fee2e2; }
+  .badge.pending { color: #6b7280; background: #f3f4f6; }
+  .badge.fanout { color: #6d28d9; background: #ede9fe; }
+  .badge.merged { color: #5b21b6; background: #ede9fe; cursor: pointer; }
+  .badge.terminated { color: #0e7490; background: #cffafe; }
+  .badge.compensated { color: #0f766e; background: #ccfbf1; }
+  .badge.stalled { color: #92400e; background: #fde68a; }
+  .merge-band { background: #f5f3ff; border: 1px solid #ddd6fe; border-left: 3px solid var(--merged);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .merge-band b { color: #5b21b6; }
+  .merge-chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 9px 0 6px; }
+  .merge-chip { font-size: 11px; padding: 4px 9px; border-radius: 20px; border: 1px solid #c4b5fd;
+    background: #fff; color: #5b21b6; cursor: pointer; font-family: ui-monospace, Menlo, monospace; }
+  .merge-chip.self { background: #ede9fe; cursor: default; font-weight: 700; }
+  .merge-reason { color: var(--muted); }
+  .merge-banner { background: #f5f3ff; border: 1px solid #ddd6fe; border-left: 3px solid var(--merged);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .merge-banner button { font-size: 11px; padding: 4px 10px; margin-left: 8px; }
+  /* A compact, clickable merge relationship card shown in both survivor and
+     member details. Every task in the merge can be reached from any other. */
+  .merge-rel { background: #f5f3ff; border: 1px solid #ddd6fe; border-left: 3px solid var(--merged);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .merge-rel-title { font-weight: 700; color: #5b21b6; margin-bottom: 9px; }
+  .merge-rel-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+  .merge-rel-label { color: var(--muted); min-width: 78px; }
+  .merge-rel-chip { font-size: 11px; padding: 4px 9px; border-radius: 20px; border: 1px solid #c4b5fd;
+    background: #fff; color: #5b21b6; cursor: pointer; font-family: ui-monospace, Menlo, monospace; }
+  .merge-rel-chip:hover { background: #ede9fe; }
+  .merge-rel-chip.self { background: #5b21b6; color: #fff; cursor: default; }
+  .merge-rel-chip .role { font-family: inherit; opacity: .75; }
+  .stop-rel { background: #ecfeff; border: 1px solid #a5f3fc; border-left: 3px solid #0891b2;
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .stop-rel-title { font-weight: 700; color: #0e7490; margin-bottom: 6px; }
+  .stop-rel-reason { color: #155e75; margin-top: 5px; }
+  .retry-rel { background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #d97706;
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .retry-rel-title { font-weight: 700; color: #92400e; margin-bottom: 6px; }
+  .retry-rel-reason { color: #78350f; margin-top: 5px; }
+  .outcome-rel { background: #fef2f2; border: 1px solid #fecaca; border-left: 3px solid #b91c1c;
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; }
+  .outcome-rel.warn { background: #fffbeb; border-color: #fde68a; border-left-color: #d97706; }
+  .outcome-rel.info { background: #f1f5f9; border-color: #cbd5e1; border-left-color: #64748b; }
+  .outcome-rel-title { font-weight: 700; color: #b91c1c; margin-bottom: 6px; }
+  .outcome-rel.warn .outcome-rel-title { color: #92400e; }
+  .outcome-rel.info .outcome-rel-title { color: #334155; }
+  .outcome-rel-reason { color: #7f1d1d; margin-top: 5px; white-space: pre-wrap; word-break: break-word; }
+  .outcome-rel.warn .outcome-rel-reason { color: #78350f; }
+  .outcome-rel.info .outcome-rel-reason { color: #334155; }
+  .task .row-why { margin-top: 4px; font-size: 11px; color: #b91c1c; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; }
+  .badge.retry { color: #92400e; background: #fde68a; }
+  .back-link { background: none; border: none; color: var(--calling); cursor: pointer; font-size: 12px;
+    font-weight: 600; padding: 0; }
+  .back-link:hover { text-decoration: underline; }
+  /* Merge members expandable straight from the task list. */
+  .task .merge-inline { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ddd6fe;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .task .merge-inline .mi-label { color: var(--muted); font-size: 11px; }
+  .badge.merged.expandable::after { content: " ▾"; }
+  .badge.merged.expanded::after { content: " ▴"; }
+  .empty { padding: 48px 18px; text-align: center; color: var(--muted); }
+
+  /* The right panel is the single scroll container for the diagram and
+     Call Details; its header stays pinned while reading. */
+  .detail { min-width: 0; min-height: 0; overflow-y: auto; }
+  .detail > .panel-head { position: sticky; top: 0; z-index: 3; background: var(--panel); }
+  .detail-body { min-width: 0; padding: 14px 16px; }
+  .detail-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .detail-head .tid { font-size: 17px; font-weight: 700; }
+  /* Task IDs are text, not row-click targets: double-click selects the whole
+     identifier so it can be copied. The row handler keeps the DOM intact
+     while text is selected. */
+  .task .tid, .detail-head .tid { -webkit-user-select: text; user-select: text; cursor: text; }
+  .task .tid::selection, .detail-head .tid::selection { background: #bfdbfe; }
+  .meta { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; margin: 12px 0 14px; }
+  .meta div { background: var(--soft); border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px; }
+  .meta span { display: block; color: var(--muted); font-size: 11px; }
+  .meta b { font-size: 12.5px; font-weight: 600; }
+
+  .section-title { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+    letter-spacing: .8px; margin: 4px 0 14px; }
+  .flow-diagram { background: var(--soft); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px; margin-bottom: 14px; overflow-x: auto; }
+  .flow-diagram svg { display: block; margin: 0 auto; max-width: 100%; height: auto; max-height: none; }
+  .fd-edge { fill: none; stroke: #8aa9e8; stroke-width: 2.2; }
+  .fd-edge-label { font-size: 11px; font-weight: 650; fill: #4260ad;
+    paint-order: stroke; stroke: var(--soft); stroke-width: 5px; stroke-linejoin: round; }
+  .fd-edge-dest { font-size: 9.5px; font-weight: 600; fill: #7189c3; }
+  .fd-node { cursor: pointer; }
+  .fd-node rect { fill: #fff; stroke: #d8e0ec; stroke-width: 1.4; }
+  .fd-node.done rect { fill: #ecfdf5; stroke: var(--completed); stroke-width: 2.4; }
+  .fd-node.failed rect { fill: #fef2f2; stroke: var(--failed); stroke-width: 2.4; }
+  .fd-node.active rect { fill: #eff6ff; stroke: var(--calling); stroke-width: 2.2; }
+  /* A running flow parked at a MANUAL node is neither finished nor failed.
+     Amber makes the waiting human decision visible at a glance. */
+  .fd-node.waiting rect { fill: #fffbeb; stroke: #d97706; stroke-width: 2.8; }
+  .fd-node.notrun rect { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.4; stroke-dasharray: 4 3; }
+  .fd-node.merged rect { fill: #f5f3ff; stroke: var(--merged); stroke-width: 2.4; }
+  .fd-node.stopped rect { fill: #ecfeff; stroke: #0891b2; stroke-width: 2.8; }
+  .fd-node .fd-title { font-size: 12px; font-weight: 700; fill: var(--text); }
+  .fd-node .fd-merged { font-size: 9px; font-weight: 800; fill: #5b21b6; }
+  .fd-node .fd-fanin { font-size: 9px; font-weight: 800; fill: #5b21b6; }
+  .fd-node .fd-stop-reason { font-size: 8.5px; fill: #0e7490; }
+  /* AUTO / MANUAL / NOTIFY marker on a node. Retry counts are edge-only. */
+  .fd-node .fd-mode-badge rect { stroke-width: 1; }
+  .fd-node .fd-mode-badge.auto rect { fill: #d1fae5; stroke: #6ee7b7; }
+  .fd-node .fd-mode-badge.manual rect { fill: #fef3c7; stroke: #fcd34d; }
+  .fd-node .fd-mode-badge text { font-size: 8.5px; font-weight: 800; letter-spacing: .4px; }
+  .fd-node .fd-mode-badge.auto text { fill: #047857; }
+  .fd-node .fd-mode-badge.manual text { fill: #92400e; }
+  /* Leaf nodes only receive a notification: no downstream call, so they are
+     neither AUTO nor MANUAL and can never time out or be retried. */
+  .fd-node .fd-mode-badge.notify rect { fill: #eef2f7; stroke: #cbd5e1; }
+  .fd-node .fd-mode-badge.notify text { fill: #64748b; }
+  /* A retry belongs to the CALL that was re-issued, not to any node. The
+     retried edge is highlighted and carries its own count pill; nodes keep
+     only AUTO / MANUAL / NOTIFY so the two concerns never get mixed up. */
+  .fd-edge.fd-edge-retried { stroke: #d97706; stroke-width: 3.2; }
+  .fd-retry-edge-badge rect { fill: #fde68a; stroke: #d97706; stroke-width: 1.2; }
+  .fd-retry-edge-badge text { font-size: 9.5px; font-weight: 800; fill: #92400e; }
+  /* Square cross-task links attached to the merge node. One box per
+     counterpart task; clicking navigates straight to that task's detail. */
+  .fd-merge-stem { fill: none; stroke: var(--merged); stroke-width: 1.6; stroke-dasharray: 3 2; }
+  .fd-merge-link { cursor: pointer; }
+  .fd-merge-link rect { fill: #ede9fe; stroke: var(--merged); stroke-width: 1.4; }
+  .fd-merge-link text { font-size: 9.5px; font-weight: 800; fill: #5b21b6;
+    font-family: ui-monospace, Menlo, monospace; cursor: pointer; }
+  .fd-merge-link:hover rect { fill: var(--merged); }
+  .fd-merge-link:hover text { fill: #fff; }
+  .fd-node .fd-addr { font-size: 9.5px; fill: var(--muted); }
+  .fd-node .fd-status { font-size: 10px; font-weight: 700; }
+  .fd-node .fd-end { font-size: 9px; font-weight: 800; fill: #047857; }
+  .fd-actor { cursor: pointer; }
+  .fd-actor rect { fill: #fffbeb; stroke: #f2d9a0; stroke-width: 1.2; stroke-dasharray: 4 3; }
+  .fd-actor text { font-size: 9.5px; font-weight: 700; fill: #92400e; }
+  .fd-actor:hover rect { stroke: #d97706; fill: #fef3c7; }
+  .fd-legend { color: var(--muted); font-size: 11px; margin-top: 8px; }
+
+  /* Manual re-run: one control on every line, one on every call step. */
+  .replay-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 11px 16px; border-bottom: 1px solid var(--border); background: #f8fafc; }
+  .replay-bar b { font-size: 11px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); }
+  .replay-bar select { font: inherit; font-size: 12px; border: 1px solid var(--border);
+    border-radius: 7px; padding: 5px 8px; background: #fff; color: var(--text); }
+  .replay-bar button { font-size: 12px; padding: 5px 10px; }
+  .replay-msg { font-size: 12px; color: var(--muted); flex: 1 1 240px; }
+  .replay-msg.ok { color: var(--completed); font-weight: 600; }
+  .replay-msg.err { color: var(--failed); font-weight: 600; }
+  .fd-replay { cursor: pointer; }
+  .fd-replay rect { fill: #eff6ff; stroke: #93c5fd; stroke-width: 1; }
+  .fd-replay:hover rect { fill: #dbeafe; stroke: var(--primary); }
+  .fd-replay text { fill: #1d4ed8; font-size: 8.5px; font-weight: 800; pointer-events: none; }
+  .tl-replay { font-size: 11px; padding: 3px 9px; border-radius: 6px; margin-left: auto; }
+
+  .timeline { border-left: 2px solid var(--border); margin-left: 13px; padding-left: 20px; }
+  .tl-item { position: relative; padding-bottom: 18px; }
+  .tl-item::before { content: ""; position: absolute; left: -28px; top: 4px; width: 12px; height: 12px;
+    border-radius: 50%; background: var(--panel); border: 2px solid var(--c, var(--muted)); }
+  .tl-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .tl-head b { font-size: 13px; }
+  .tl-sub { color: var(--muted); font-size: 11px; margin-top: 5px; word-break: break-all; }
+  .tl-call { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; font-size: 12px; }
+  .tl-call .tl-arrow { color: var(--muted); }
+  .tl-call .tl-svc { font-weight: 700; color: var(--primary); }
+  .tl-call .tl-api { background: var(--soft); border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 7px; color: var(--text); font-size: 11px; }
+  .tl-call .tl-addr { color: var(--muted); font-size: 11px; }
+  details { margin-top: 7px; }
+  summary { cursor: pointer; color: var(--primary); font-size: 12px; outline: none; }
+  pre { background: var(--soft); border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px;
+    white-space: pre-wrap; word-break: break-all; font-size: 11px; line-height: 1.5; max-height: 220px;
+    overflow: auto; color: #374151; }
+  .event-row { display: flex; flex-wrap: wrap; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .event-row .ph { width: 60px; flex: none; font-weight: 600; }
+  .event-row .tm { margin-left: auto; color: var(--muted); white-space: nowrap; }
+
+  @media (max-width: 980px) {
+    .grid { grid-template-columns: 1fr; height: auto; min-height: 0; }
+    .detail { overflow-y: visible; }
+    .detail > .panel-head { position: static; }
+    .task .tid { white-space: normal; overflow-wrap: anywhere; }
+    .task .row2 { flex-wrap: wrap; }
+    .meta { grid-template-columns: repeat(2,1fr); }
+    .statusbar .sb-note { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">SF</div>
+    <div class="brand">
+      <h1>Task Tracking · Flow Engine</h1>
+      <p>Consume trace events from MQ and reconstruct execution progress by taskid</p>
+    </div>
+    <nav class="nav"><a href="index.html" class="on">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html">Test Launch</a><a href="ops.html">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html">Flow Configuration</a><a href="resume.html">Resume Control</a></div></div></nav>
+    <div class="top-actions">
+      <a class="manual-badge" id="manualBadge" href="#" title="Flows waiting at a MANUAL node">⚑ Manual <b id="manualCount">0</b></a>
+      <a class="manual-badge" id="awaitingBadge" href="#" title="Running flows parked at a durable wait, timer or fan-out">⏳ Awaiting <b id="awaitingCount">0</b></a>
+      <span class="conn"><i class="dot" id="connDot"></i><span id="connText">Connecting…</span></span>
+      <label class="toggle"><input type="checkbox" id="autoRefresh" checked> Auto Refresh</label>
+      <button id="refreshBtn" title="Refresh now">Refresh</button>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" hidden>
+    <b>Demo Data</b>: Backend not connected; showing built-in sample flows. After deployment, the flow-engine service hosts this page (<code>/</code>).
+    Visit <a href="config.html" style="color:#92400e">Flow Configuration</a> to edit tag routes; add <code>?demo=1</code> to force the preview.
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <main class="grid">
+    <section class="panel">
+      <div class="panel-head"><h2>Task List</h2><span class="count" id="listCount">0</span></div>
+      <div class="filters">
+        <div class="search"><span>⌕</span><input id="searchInput" placeholder="Search taskid or tags…"></div>
+        <button class="chip active" data-filter="all">All</button>
+        <button class="chip" data-filter="running">Running</button>
+        <button class="chip" data-filter="manual">Awaiting Human</button>
+        <button class="chip" data-filter="awaiting">Awaiting</button>
+        <button class="chip" data-filter="completed">Completed</button>
+        <button class="chip" data-filter="failed">Failed</button>
+        <button class="chip" data-filter="merged">Merged</button>
+        <button class="chip" data-filter="merger">Merger</button>
+        <button class="chip" data-filter="terminated">Terminated</button>
+        <button class="chip" data-filter="compensated">Compensated</button>
+        <select id="typeFilter" class="filter-field" aria-label="Filter by flow type">
+          <option value="">All types</option>
+          <option value="info">Manual Process</option>
+          <option value="saga">Saga Process</option>
+          <option value="timer">Timer Process</option>
+        </select>
+        <select id="timeFilter" class="filter-field" aria-label="Filter by start time">
+          <option value="">Any start time</option>
+          <option value="15m">Last 15 min</option>
+          <option value="1h">Last 1 hour</option>
+          <option value="today">Today</option>
+          <option value="24h">Last 24 hours</option>
+          <option value="7d">Last 7 days</option>
+          <option value="custom">Custom range…</option>
+        </select>
+        <span id="customTime" class="time-range" hidden>
+          <input type="datetime-local" id="timeFrom" class="filter-field" aria-label="Started from">
+          <span aria-hidden="true">→</span>
+          <input type="datetime-local" id="timeTo" class="filter-field" aria-label="Started to">
+        </span>
+        <select id="sortOrder" class="filter-field" aria-label="Sort by start time">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="priority">Priority (high first)</option>
+        </select>
+        <select id="nodeFilter" class="filter-field" aria-label="Filter by flow node">
+          <option value="">Any node</option>
+        </select>
+        <select id="runFilter" class="filter-field" aria-label="Filter by progress">
+          <option value="">Any progress</option>
+          <option value="running">Running only</option>
+          <option value="stalled5">Stalled &gt; 5 min</option>
+          <option value="stalled15">Stalled &gt; 15 min</option>
+          <option value="stalled30">Stalled &gt; 30 min</option>
+          <option value="progress0">Not started (0%)</option>
+          <option value="progress1">In progress (1-49%)</option>
+          <option value="progress50">Almost done (50-99%)</option>
+          <option value="progress100">Completed (100%)</option>
+        </select>
+      </div>
+      <div class="task-list" id="taskList"><div class="empty">Loading…</div></div>
+      <div class="pager" id="taskPager" hidden>
+        <button type="button" id="pagePrev" aria-label="Previous page">‹ Prev</button>
+        <span id="pageNums"></span>
+        <button type="button" id="pageNext" aria-label="Next page">Next ›</button>
+        <span class="page-range" id="pageRange"></span>
+      </div>
+    </section>
+
+    <section class="panel detail">
+      <div class="panel-head"><h2>Flow Details</h2><span class="count" id="detailHint">Select a task on the left</span></div>
+      <div class="replay-bar" id="replayBar" hidden>
+        <b>Manual Re-run</b>
+        <span class="replay-msg" id="replayMsg"></span>
+      </div>
+      <div class="detail-body" id="detailBody">
+        <div class="empty">Select a task on the left to see how far it has progressed.</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer class="statusbar" aria-label="Flow statistics">
+  <span class="sb-item" style="--c:#2563eb" title="All observed flows">Total <b id="stTotal">0</b></span>
+  <span class="sb-item" style="--c:#f59e0b" title="Has not reached the end tag"><i class="sb-dot"></i>Running <b id="stRunning">0</b></span>
+  <span class="sb-item" style="--c:#d97706" title="Running flows parked at a MANUAL node"><i class="sb-dot"></i>Awaiting Human <b id="stManual">0</b></span>
+  <span class="sb-item" style="--c:#d97706" title="Running flows parked at a durable wait, timer or fan-out"><i class="sb-dot"></i>Awaiting <b id="stAwaiting">0</b></span>
+  <span class="sb-item" style="--c:#10b981" title="End response received"><i class="sb-dot"></i>Completed <b id="stCompleted">0</b></span>
+  <span class="sb-item" style="--c:#ef4444" title="Contains a non-2xx response"><i class="sb-dot"></i>Failed <b id="stFailed">0</b></span>
+  <span class="sb-item" style="--c:#7c3aed" title="Tasks absorbed at a merge point"><i class="sb-dot"></i>Merged <b id="stMerged">0</b></span>
+  <span class="sb-item" style="--c:#0891b2" title="Stopped at a configured node"><i class="sb-dot"></i>Terminated <b id="stTerminated">0</b></span>
+  <span class="sb-item" style="--c:#64748b" title="Cancelled by an operator"><i class="sb-dot"></i>Cancelled <b id="stCancelled">0</b></span>
+  <span class="sb-item" style="--c:#0f766e" title="Saga branches rolled back in reverse order"><i class="sb-dot"></i>Compensated <b id="stCompensated">0</b></span>
+  <span class="sb-note">Live counters</span>
+</footer>
+
+<script>
+const TAG_NAMES = {
+  info: "Ingestion → Info Algorithm", infoInfo: "Info Algorithm → Fusion",
+  "fusion-suggestion": "Suggestion Intelligence", decision: "Decision Intelligence",
+  "reserve-stock": "Order → Inventory · Reserve stock",
+  "charge-payment": "Order → Payment · Pre-authorize charge",
+  "redeem-coupon": "Order → Coupon · Redeem coupon",
+  "trigger-compensation": "Workflow · Start reverse compensation",
+  "restore-coupon": "Order compensation → Coupon · Restore coupon",
+  "refund-payment": "Order compensation → Payment · Refund",
+  "release-stock": "Order compensation → Inventory · Release stock",
+  "confirm-order": "Order confirmed", "compensate-order": "Order cancelled · Reverse compensation done",
+  "fusion-info": "Fused Intelligence → Info Assessment (Online) + Distribution",
+};
+const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
+const DEEP_TASK = new URLSearchParams(location.search).get("task");
+
+function demoData() {
+  const now = Date.now();
+  const t = s => new Date(now - s * 1000).toISOString();
+  const mkStep = (seq, tag, opt) => Object.assign({
+    seq, tag, state: "ok", spanid: "sp-" + seq,
+    parent_spanid: seq > 1 ? "sp-" + (seq - 1) : "",
+    method: "POST", path: "/output/" + tag, pod: "listen-service",
+    status: "200", request_at: t(150 - seq * 9), response_at: t(150 - seq * 9 - 2),
+    duration_ms: 120 + seq * 35,
+    request_body: '{"source":"demo","seq":' + seq + '}', response_body: '{"ok":true}'
+  }, opt || {});
+  // The terminal tag fans out to two parallel consumers: same tag, distinct
+  // spans under the decision hop's span, and a fanout_target body field so
+  // Call Details can name the exact downstream service.
+  const doneSteps = ["info", "infoInfo", "fusion-suggestion", "decision"].map((tag, i) => mkStep(i + 1, tag));
+  ["assessment", "distribution"].forEach((target, j) => {
+    doneSteps.push(mkStep(5 + j, "fusion-info", {
+      spanid: "sp-fanout-" + j, parent_spanid: "sp-4",
+      request_body: JSON.stringify({ source: "demo", seq: 5 + j, stage: "fusionInfo", fanout_target: target })
+    }));
+  });
+  const flows = [
+    { taskid: "demo-completed-1", status: "completed", current: "fusion-info", step_index: 5, progress: 100,
+      started_at: t(150), updated_at: t(95), ended_at: t(95), stale: false, steps: doneSteps,
+      events: doneSteps.map(s => ({ phase: "response", tag: s.tag, taskid: "demo-completed-1",
+        spanid: s.spanid, parent_spanid: s.parent_spanid, method: s.method, path: s.path,
+        status: s.status, body: "", pod: s.pod, timestamp: s.response_at })) },
+    { taskid: "demo-running-2", status: "running", current: "infoInfo", step_index: 2, progress: 40,
+      started_at: t(48), updated_at: t(12), ended_at: null, stale: false,
+      steps: [mkStep(1, "info"), mkStep(2, "infoInfo", { response_at: null, status: "", state: "calling", duration_ms: 0, response_body: "" })],
+      events: [] },
+    { taskid: "demo-failed-3", status: "failed", current: "decision", step_index: 4, progress: 80,
+      started_at: t(210), updated_at: t(170), ended_at: null, stale: false,
+      steps: [mkStep(1, "info"), mkStep(2, "infoInfo"), mkStep(3, "fusion-suggestion"),
+        mkStep(4, "decision", { state: "error", status: "500", response_body: '{"error":"downstream unavailable"}' })],
+      events: [] }
+  ];
+  return { pipeline: ["info", "infoInfo", "fusion-suggestion", "decision", "fusion-info"],
+    stats: { total: 3, running: 1, completed: 1, failed: 1 }, flows };
+}
+
+const PAGE_SIZE = 5;
+const state = { flows: [], stats: {}, pipeline: [], selected: null, detail: null, filter: "all", query: "", flowType: "", paused: false, offline: false,
+  timeRange: "", timeFrom: "", timeTo: "", sort: "newest", node: "", runFilter: "", page: 1,
+  expandedMerge: null, navStack: [], replayPinUntil: 0,
+  diagram: { tags: {}, services: {}, flows: [] },
+  nodeModes: { default: "auto", services: {}, timeouts: {}, max_retries: 3, timeout_seconds: 30, interval_seconds: 30 } };
+// The catalog address is a cluster DNS name; node-modes keys are the plain
+// Kubernetes service name (the first label), shared with routes-k8s.
+function serviceKeyOf(address) { return String(address || "").toLowerCase().split(".")[0]; }
+function nodeModeOf(svc) {
+  const modes = state.nodeModes || {};
+  return (modes.services && modes.services[serviceKeyOf(svc && svc.address)]) || modes.default || "auto";
+}
+// The visual orchestration page stores mode and timeout on the graph node.
+// Prefer that value; services without a saved policy fall back to the
+// registry's node-modes dataId.
+function orchestrationNode(n) {
+  for (const f of ((state.diagram && state.diagram.flows) || [])) {
+    const found = ((f.graph && f.graph.nodes) || []).find(x => x.id === n.id);
+    if (found) return found;
+  }
+  return null;
+}
+function nodeModeFor(n, svc, leaf) {
+  if (leaf) return "notify";
+  const saved = orchestrationNode(n);
+  if (saved && (saved.mode === "manual" || saved.mode === "auto")) return saved.mode;
+  return nodeModeOf(svc);
+}
+function nodeTimeoutFor(n, svc) {
+  const saved = orchestrationNode(n);
+  if (saved && Number(saved.timeout_seconds) > 0) return Number(saved.timeout_seconds);
+  const t = ((state.nodeModes || {}).timeouts || {})[serviceKeyOf(svc && svc.address)];
+  return t > 0 ? t : (state.nodeModes.timeout_seconds || 30);
+}
+// A flow needs human attention when it is still running and the call it just
+// received entered a non-leaf MANUAL node. Leaf nodes are NOTIFY-only, so a
+// fan-out that also targets the manual service for notification does not
+// count as an intervention. Returns the node IDs so the diagram can paint
+// the exact box that is waiting, not just a count in the header.
+function manualWaitingNodes(f, graph, tagNames, services) {
+  const out = new Set();
+  if (!f || f.status !== "running") return out;
+  const tag = String(f.current || "");
+  if (!tag) return out;
+  const nodes = {}, visible = new Set(), outgoing = new Set();
+  (graph.nodes || []).forEach(n => {
+    nodes[n.id] = n;
+    if (!n.hidden) visible.add(n.id);
+  });
+  (graph.edges || []).forEach(e => {
+    if (!e.hidden && visible.has(e.from) && visible.has(e.to)) outgoing.add(e.from);
+  });
+  let foundEdge = false;
+  for (const e of (graph.edges || [])) {
+    if (tagNames[e.tagId] !== tag) continue;
+    foundEdge = true;
+    const n = nodes[e.to], svc = services[n && n.serviceId];
+    if (!n || !visible.has(n.id) || !svc || n.end || !outgoing.has(n.id)) continue;
+    if (nodeModeFor(n, svc, false) === "manual") out.add(n.id);
+  }
+  if (out.size || foundEdge) return out;
+  // Tags outside the orchestration graph still have a registry fallback.
+  const modes = state.nodeModes || {};
+  const keys = (modes.tag_services || {})[tag] || [];
+  keys.forEach(k => {
+    if (((modes.services || {})[k] || modes.default || "auto") !== "manual") return;
+    (graph.nodes || []).forEach(n => {
+      const svc = services[n.serviceId];
+      if (!visible.has(n.id) || !svc || n.end || !outgoing.has(n.id)) return;
+      if (serviceKeyOf(svc.address) === k) out.add(n.id);
+    });
+  });
+  return out;
+}
+function waitingAtManualNode(f) {
+  const chosen = chooseDiagramFlow(f);
+  return manualWaitingNodes(f, chosen.graph || {}, chosen.tags || {}, chosen.services || {}).size > 0;
+}
+// While a MANUAL node is waiting for a human decision, both its inbound line
+// (which would buffer a duplicate confirmation) and its outbound line (a
+// previously confirmed decision, which would skip the pending decision) are
+// blocked. Once confirmed, the outbound decision line can be re-run.
+function manualWaitingStepBlocked(f, st) {
+  if (!f || f.status !== "running") return false;
+  const chosen = chooseDiagramFlow(f), g = chosen.graph || {}, tagNames = chosen.tags || {};
+  const waiting = manualWaitingNodes(f, g, tagNames, chosen.services || {});
+  if (!waiting.size) return false;
+  const tag = String((st && st.tag) || "");
+  if (String(f.current || "") === tag) return true;
+  const nodeMap = {};
+  (g.nodes || []).forEach(n => { nodeMap[n.id] = n; });
+  for (const id of waiting) {
+    if ((g.edges || []).some(e => e.from === id && tagNames[e.tagId] === tag)) return true;
+  }
+  return false;
+}
+function manualFlows() { return (state.flows || []).filter(waitingAtManualNode); }
+// Tags that enter an engine-owned durable step (wait / timer / fan-out). A
+// running flow parked on one of them is awaiting an external event, not failed.
+const DURABLE_WAIT_TAGS = new Set(["fusion-suggestion", "timer-request", "fanout-request", "resilience-request"]);
+function durableWaitingNodes(f, graph, tagNames) {
+  const out = new Set();
+  if (!f || f.status !== "running") return out;
+  const tag = String(f.current || "");
+  if (!tag) return out;
+  const nodes = {}, visible = new Set(), outgoing = new Set();
+  (graph.nodes || []).forEach(n => {
+    nodes[n.id] = n;
+    if (!n.hidden) visible.add(n.id);
+  });
+  (graph.edges || []).forEach(e => {
+    if (!e.hidden && visible.has(e.from) && visible.has(e.to)) outgoing.add(e.from);
+  });
+  for (const e of (graph.edges || [])) {
+    if (tagNames[e.tagId] !== tag) continue;
+    const n = nodes[e.to];
+    if (!n || !visible.has(n.id) || n.end) continue;
+    // The timer node is a terminal-looking engine box with no drawn outgoing
+    // edge (the engine decides timer-fired/cancelled), so a durable request tag
+    // alone is enough to mark it as awaiting.
+    if (DURABLE_WAIT_TAGS.has(tag)) { out.add(n.id); continue; }
+    const durableNode = n.type === "wait" || n.type === "timer" || n.type === "foreach";
+    if (durableNode && outgoing.has(n.id)) out.add(n.id);
+  }
+  return out;
+}
+function awaitingFlow(f) {
+  if (waitingAtManualNode(f)) return true;
+  const chosen = chooseDiagramFlow(f);
+  return durableWaitingNodes(f, chosen.graph || {}, chosen.tags || {}).size > 0;
+}
+function awaitingFlows() { return (state.flows || []).filter(awaitingFlow); }
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const prettyBody = s => { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (_) { return String(s ?? ""); } };
+const asDate = ts => ts instanceof Date ? ts : new Date(ts);
+const fmtTime = ts => ts ? asDate(ts).toLocaleTimeString("en-GB", {hour12:false}) : "-";
+const fmtFull = ts => ts ? asDate(ts).toLocaleString("en-GB", {hour12:false}) : "-";
+// Compact absolute time for the task row so sorting by start time is visible.
+const fmtShort = ts => ts ? asDate(ts).toLocaleString("en-GB",
+  { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "-";
+function ago(ts) {
+  if (!ts) return "-";
+  const s = Math.max(0, (Date.now() - asDate(ts).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + " seconds ago";
+  if (s < 3600) return Math.floor(s/60) + " minutes ago";
+  return Math.floor(s/3600) + " hours ago";
+}
+const badge = (s, cls) => `<span class="badge ${cls || s}">${esc(s)}</span>`;
+
+// Cross-task merge helpers. A member has no downstream chain and can never be
+// re-run; a survivor may only be re-run from the call after the merge point.
+function isMergedMember(f) { return !!f && (f.merge_role === "member" || f.status === "merged"); }
+function isTaskTerminal(f) { return !!f && ["completed", "failed", "merged", "terminated", "cancelled", "compensated"].includes(f.status); }
+function isMergeSurvivor(f) { return !!f && !!f.merge_id && !isMergedMember(f); }
+function mergedCount(f) { return ((f && f.merge_members) || []).length; }
+function shortTaskId(id) {
+  const s = String(id || "");
+  return s.length > 8 ? "…" + s.slice(-8) : s;
+}
+function shortReason(s, max) {
+  const text = String(s || "");
+  return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+// Counterparts shown as square links on the merge node. A member points to
+// the survivor that absorbed it; the survivor points to every absorbed
+// member. Self links are filtered out so a box always navigates elsewhere.
+function mergeDiagramLinks(f) {
+  if (!f || !f.merge_id) return [];
+  const self = String(f.taskid || "");
+  if (isMergedMember(f)) {
+    const survivor = String(f.merge_survivor || f.merged_into || "");
+    return survivor && survivor !== self ? [{ id: survivor, role: "survivor" }] : [];
+  }
+  const survivor = String(f.merge_survivor || self);
+  const seen = new Set([self]);
+  const out = [];
+  (f.merge_members || []).forEach(m => {
+    const id = String((m && m.taskid) || m || "");
+    if (id && id !== survivor && !seen.has(id)) { seen.add(id); out.push({ id, role: "member" }); }
+  });
+  return out;
+}
+
+function renderStats() {
+  const s = state.stats || {};
+  $("stTotal").textContent = s.total || 0;
+  $("stRunning").textContent = s.running || 0;
+  $("stCompleted").textContent = s.completed || 0;
+  $("stFailed").textContent = s.failed || 0;
+  $("stMerged").textContent = s.merged || 0;
+  $("stTerminated").textContent = s.terminated || 0;
+  $("stCancelled").textContent = s.cancelled || 0;
+  $("stCompensated").textContent = s.compensated || 0;
+  const waiting = manualFlows().length;
+  const awaiting = awaitingFlows().length;
+  if ($("stManual")) $("stManual").textContent = waiting;
+  if ($("manualCount")) $("manualCount").textContent = waiting;
+  if ($("manualBadge")) $("manualBadge").title = waiting + " running flow(s) waiting at a MANUAL node";
+  if ($("stAwaiting")) $("stAwaiting").textContent = awaiting;
+  if ($("awaitingCount")) $("awaitingCount").textContent = awaiting;
+  if ($("awaitingBadge")) $("awaitingBadge").title = awaiting + " running flow(s) waiting for a human, timer or durable engine step";
+}
+
+// The node picker lists a node when any call touches it, but a task is
+// "stuck at" only the node that RECEIVED its latest tag. Counting the upstream
+// emitter too made an Ingestion filter return tasks whose Algorithm was green
+// and whose Fusion was still white: those tasks had already left Ingestion.
+function nodeLabel(flow, node) {
+  const svc = (state.diagram.services || {})[node.serviceId];
+  return node.label || (svc && svc.name) || node.id;
+}
+function nodeTags(flow, nodeId) {
+  const tagNames = state.diagram.tags || {};
+  const out = new Set();
+  (((flow && flow.graph) || {}).edges || []).forEach(e => {
+    const t = tagNames[e.tagId];
+    if (t && (e.from === nodeId || e.to === nodeId)) out.add(String(t));
+  });
+  return [...out];
+}
+function nodeInboundTags(flow, nodeId) {
+  const tagNames = state.diagram.tags || {};
+  const out = new Set();
+  (((flow && flow.graph) || {}).edges || []).forEach(e => {
+    const t = tagNames[e.tagId];
+    if (t && e.to === nodeId) out.add(String(t));
+  });
+  return [...out];
+}
+function taskAtNode(f, value) {
+  if (!value) return true;
+  const parts = String(value).split("|");
+  const flow = (state.diagram.flows || []).find(x => x.id === parts[0]);
+  if (!flow) return false;
+  const inbound = nodeInboundTags(flow, parts[1]);
+  const steps = f.steps || [];
+  const last = steps.length ? String(steps[steps.length - 1].tag || "") : "";
+  const tag = String(f.current || last || "");
+  // The inbound edge identifies the node that is processing or waiting for
+  // this call. It also handles PG-only merge rows: their inferred current tag
+  // is infoInfo/... for a survivor and info/... for a member.
+  if (tag && inbound.includes(tag)) return true;
+  // A task that has not emitted any call yet is still at the entry node,
+  // which has no inbound edge in the catalog graph.
+  if (!tag && !hasTrace(f) && f.status === "running") {
+    const hasInbound = (((flow.graph || {}).edges) || []).some(e => e.to === parts[1]);
+    return !hasInbound;
+  }
+  return false;
+}
+// taskids are emitted in China Standard Time (YYYYMMDD-HHMMSS-...). They are
+// the only reliable timestamp for merge-only rows restored from PostgreSQL.
+function taskIdTimeMs(id) {
+  const m = String(id || "").match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  if (!m) return 0;
+  return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`);
+}
+function hasTrace(f) { return !!((f && f.steps && f.steps.length) || (f && f.events && f.events.length)); }
+function effectiveUpdatedMs(f) {
+  const ms = Date.parse((f && f.updated_at) || "");
+  if (hasTrace(f)) return Number.isFinite(ms) && ms > 0 ? ms : taskIdTimeMs(f && f.taskid);
+  const id = taskIdTimeMs(f && f.taskid);
+  return id > 0 ? id : (Number.isFinite(ms) ? ms : 0);
+}
+function stallMinutes(f) {
+  if (f.status !== "running") return 0;
+  const ms = Date.now() - effectiveUpdatedMs(f);
+  return Number.isFinite(ms) && ms > 0 ? ms / 60000 : 0;
+}
+function renderNodeOptions() {
+  const sel = $("nodeFilter");
+  if (!sel) return;
+  const prev = state.node;
+  const out = ['<option value="">Any node</option>'];
+  (state.diagram.flows || []).forEach(flow => {
+    const opts = [];
+    (((flow || {}).graph || {}).nodes || []).forEach(n => {
+      if (!nodeTags(flow, n.id).length) return;
+      const value = String(flow.id || "") + "|" + String(n.id || "");
+      opts.push(`<option value="${esc(value)}">${esc(nodeLabel(flow, n))}</option>`);
+    });
+    if (opts.length) out.push(`<optgroup label="${esc(flow.name || flow.id || "Flow")}">${opts.join("")}</optgroup>`);
+  });
+  sel.innerHTML = out.join("");
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  else { state.node = ""; sel.value = ""; }
+}
+
+// Time filtering and ordering are applied by started_at. The task list shows
+// start time on every row so the order can be verified at a glance.
+function startTimeWindow() {
+  const r = state.timeRange;
+  if (!r) return null;
+  const now = Date.now();
+  if (r === "custom") {
+    const from = state.timeFrom ? Date.parse(state.timeFrom) : -Infinity;
+    // datetime-local has minute precision; include the whole end minute.
+    const to = state.timeTo ? Date.parse(state.timeTo) + 59999 : Infinity;
+    return { from: Number.isFinite(from) ? from : -Infinity, to: Number.isFinite(to) ? to : Infinity };
+  }
+  const spans = { "15m": 900000, "1h": 3600000, "24h": 86400000, "7d": 604800000 };
+  if (spans[r]) return { from: now - spans[r], to: Infinity };
+  if (r === "today") { const d = new Date(); d.setHours(0, 0, 0, 0); return { from: d.getTime(), to: Infinity }; }
+  return null;
+}
+function startedMs(f) {
+  const ms = Date.parse(f && f.started_at);
+  if (!hasTrace(f)) {
+    const id = taskIdTimeMs(f && f.taskid);
+    if (id > 0) return id;
+  }
+  return Number.isFinite(ms) ? ms : 0;
+}
+// Tie-breaker for tasks created in the same batch. A merge survivor (or any
+// fully completed chain) is the representative row; a merged member stopped
+// early by design and should never outrank it at the same start time.
+function taskSortRank(f) {
+  if (isMergeSurvivor(f)) return 0;
+  if (f.status === "completed") return 1;
+  if (f.status === "running" || f.status === "failed") return 2;
+  if (isMergedMember(f)) return 3;
+  return 4;
+}
+function visibleFlows() {
+  const q = state.query.trim().toLowerCase();
+  const win = startTimeWindow();
+  const out = state.flows.filter(f => {
+    // "merger" is a cross-status view: survivors stay running/completed but
+    // carry merge_id, so they are not a literal status value in the read model.
+    const statusOk = state.filter === "manual" ? waitingAtManualNode(f)
+      : state.filter === "awaiting" ? awaitingFlow(f)
+      : state.filter === "merger" ? isMergeSurvivor(f)
+      : (state.filter === "all" || f.status === state.filter);
+    if (!statusOk) return false;
+    if (state.flowType && (f.flow_type || taskFlowKey(f)) !== state.flowType) return false;
+    if (!taskAtNode(f, state.node)) return false;
+    const stall = { stalled5: 5, stalled15: 15, stalled30: 30 }[state.runFilter];
+    if (state.runFilter === "running" && f.status !== "running") return false;
+    if (stall && (f.status !== "running" || stallMinutes(f) < stall)) return false;
+    const pct = Number(f.progress || 0);
+    if (state.runFilter === "progress0" && pct !== 0) return false;
+    if (state.runFilter === "progress1" && (pct < 1 || pct >= 50)) return false;
+    if (state.runFilter === "progress50" && (pct < 50 || pct >= 100)) return false;
+    if (state.runFilter === "progress100" && pct < 100) return false;
+    if (win) {
+      const ms = Date.parse(f.started_at);
+      if (!Number.isFinite(ms) || ms < win.from || ms > win.to) return false;
+    }
+    return !q || f.taskid.toLowerCase().includes(q) || taskFlowName(f).toLowerCase().includes(q) ||
+      (f.replay_of || "").toLowerCase().includes(q) || (f.steps || []).some(st => st.tag.toLowerCase().includes(q));
+  });
+  const newestFirst = (a, b) => {
+    const d = startedMs(b) - startedMs(a);
+    if (d) return d;
+    // Merge siblings are emitted in the same batch and share a start time.
+    // Put the survivor/finished task first so the first row (and therefore
+    // the auto-selected detail) represents the completed chain, not a member
+    // that intentionally stopped at the merge point.
+    const r = taskSortRank(a) - taskSortRank(b);
+    return r ? r : String(b.taskid).localeCompare(String(a.taskid));
+  };
+  if (state.sort === "priority") {
+    out.sort((a, b) => (Number(a.priority) || 5) - (Number(b.priority) || 5) || newestFirst(a, b));
+  } else {
+    out.sort(state.sort === "oldest" ? (a, b) => -newestFirst(a, b) : newestFirst);
+  }
+  return out;
+}
+
+// Keep the detail panel in step with the task list. An explicit query (search,
+// filter, sort, manual refresh, initial load) always lands on the first row.
+// A background refresh keeps the current task while it is still in the result
+// set, and falls back to the first row when it is no longer visible.
+// Returns true when a task was newly selected so callers can avoid a second
+// detail fetch.
+function syncSelectionAfterQuery(reset) {
+  if (reset) state.page = 1;
+  const flows = visibleFlows();
+  renderList();
+  // A re-run keeps the operator on the task they clicked even if the live
+  // filter (e.g. "manual" or "running") temporarily excludes it once the
+  // replay advances or completes. Explicit queries always clear the pin.
+  if (!reset && Date.now() < (state.replayPinUntil || 0)) return false;
+  if (!flows.length) {
+    if (state.selected || state.detail) {
+      state.selected = null;
+      state.detail = null;
+      renderList();
+    }
+    renderDetail();
+    return false;
+  }
+  const stillVisible = flows.some(f => f.taskid === state.selected);
+  if (reset || !stillVisible) {
+    selectTask(flows[0].taskid);
+    return true;
+  }
+  return false;
+}
+function applyFilters() { state.replayPinUntil = 0; syncSelectionAfterQuery(true); }
+
+// The list is paginated at 5 rows; filters and sorting still apply to the
+// full result set, so every task stays reachable by changing page.
+function pageWindow(page, count) {
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i + 1);
+  const pages = new Set([1, count, page - 1, page, page + 1]);
+  if (page <= 3) [2, 3, 4].forEach(p => pages.add(p));
+  if (page >= count - 2) [count - 3, count - 2, count - 1].forEach(p => pages.add(p));
+  return [...pages].filter(p => p >= 1 && p <= count).sort((a, b) => a - b);
+}
+function renderPager(total, pageCount) {
+  const pager = $("taskPager");
+  pager.hidden = !total;
+  if (!total) return;
+  let last = 0;
+  $("pageNums").innerHTML = pageWindow(state.page, pageCount).map(p => {
+    const gap = last && p > last + 1 ? '<span class="page-gap">…</span>' : "";
+    last = p;
+    return gap + `<button type="button" data-page="${p}" title="Page ${p}" aria-label="Page ${p}" class="${p === state.page ? "cur" : ""}" ${p === state.page ? 'aria-current="page"' : ""}>${p}</button>`;
+  }).join("");
+  $("pagePrev").disabled = state.page <= 1;
+  $("pageNext").disabled = state.page >= pageCount;
+  const from = (state.page - 1) * PAGE_SIZE + 1;
+  const to = Math.min(state.page * PAGE_SIZE, total);
+  $("pageRange").textContent = `Page ${state.page}/${pageCount} · Showing ${from}–${to} of ${total}`;
+}
+function pageForTask(id, flows) {
+  const i = flows.findIndex(f => f.taskid === id);
+  return i < 0 ? 0 : Math.floor(i / PAGE_SIZE) + 1;
+}
+function goToPage(n) {
+  const flows = visibleFlows();
+  const pageCount = Math.max(1, Math.ceil(flows.length / PAGE_SIZE));
+  const page = Math.min(Math.max(1, Number(n) || 1), pageCount);
+  if (page === state.page) return;
+  state.page = page;
+  const first = flows[(page - 1) * PAGE_SIZE];
+  // Keep the detail pane in step with the newly visible first row.
+  if (first) selectTask(first.taskid);
+  else renderList();
+}
+
+function renderList() {
+  const flows = visibleFlows();
+  $("listCount").textContent = flows.length;
+  const pageCount = Math.max(1, Math.ceil(flows.length / PAGE_SIZE));
+  state.page = Math.min(Math.max(1, state.page || 1), pageCount);
+  renderPager(flows.length, pageCount);
+  const pageFlows = flows.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
+  if (!pageFlows.length) { $("taskList").innerHTML = '<div class="empty">No matching tasks</div>'; return; }
+  $("taskList").innerHTML = pageFlows.map((f, i) => {
+    const color = f.status === "completed" ? "var(--completed)" : f.status === "failed" ? "var(--failed)"
+      : f.status === "terminated" ? "#0891b2" : f.status === "compensated" ? "#0f766e" : "var(--running)";
+    const survivor = esc(f.merge_survivor || f.merged_into || "");
+    const expanded = state.expandedMerge && state.expandedMerge === f.merge_id;
+    const inlineMembers = expanded && isMergeSurvivor(f) ? `<div class="merge-inline"><span class="mi-label">Members →</span>${
+      (f.merge_members || []).map(m => `<button class="merge-rel-chip ${m.taskid === f.taskid ? "self" : ""}" data-open-task="${esc(m.taskid)}">${esc(m.taskid)}</button>`).join("")
+    }</div>` : "";
+    // Keep the taskid, status and retry count on one clean line; merge/stall/re-run
+    // state is a separate row so a long taskid is never clipped by a badge.
+    const stalled = stallMinutes(f);
+    const retryBadge = f.retry_count ? `<span class="badge retry" title="Automatic retry by the tracking service: ${esc(f.retry_reason || "non-2xx downstream response")}">↻ retry ${f.retry_count}/${f.retry_max || state.nodeModes.max_retries || 3}</span>` : "";
+    const flags = [
+      f.replay_of ? '<span class="badge calling">re-run</span>' : "",
+      stalled >= 5 ? `<span class="badge stalled" title="No update for ${Math.floor(stalled)} minutes">stalled ${Math.floor(stalled)}m</span>` : "",
+      isMergedMember(f) ? `<span class="badge merged" data-open-task="${survivor}" title="Open the task this was merged into">Merged into ${survivor}</span>` : "",
+      isMergeSurvivor(f) ? `<span class="badge merged expandable ${expanded ? "expanded" : ""}" data-expand-merge="${esc(f.merge_id)}" title="Click to list the merged tasks">Merged from ${mergedCount(f)}</span>` : "",
+    ].filter(Boolean).join("");
+    const flagRow = flags ? `<div class="row-flags">${flags}</div>` : "";
+    const shownStatus = f.status === "running" && awaitingFlow(f) ? "awaiting" : (f.stale ? "stale" : f.status);
+    const outcome = (shownStatus === "failed") ? flowOutcomeInfo(f) : null;
+    const whyRow = outcome && outcome.reason ? `<div class="row-why" title="${esc(outcome.reason)}">${esc(outcome.reason)}</div>` : "";
+    return `<div class="task ${state.selected === f.taskid ? "sel" : ""}" data-id="${esc(f.taskid)}">
+      <div class="row1"><span class="idx mono">${(state.page - 1) * PAGE_SIZE + i + 1}</span><span class="tid mono" title="Double-click to select the whole task ID, then copy with ⌘C / Ctrl+C">${esc(f.taskid)}</span>${badge(shownStatus, shownStatus === "stale" ? "running" : shownStatus)}${retryBadge}</div>
+      ${flagRow}${whyRow}
+      <div class="row2"><span>Flow: <span class="cur">${esc(taskFlowName(f))}</span></span>
+        <span>Start: <span class="cur mono">${fmtShort(startedMs(f) || f.started_at)}</span></span>
+        <span>Current: <span class="cur">${esc(f.current || "-")}</span></span>
+        <span>Priority <span class="cur">${Number(f.priority) || 5}</span></span>
+        <span>Steps ${(f.steps || []).length}</span>
+        <span class="mini-bar" style="--c:${color}" title="${f.progress || 0}%"><i style="width:${f.progress || 0}%"></i></span>
+        <span class="ago">${ago(f.updated_at)}</span></div>
+      ${inlineMembers}
+    </div>`;
+  }).join("");
+  $("taskList").querySelectorAll(".task").forEach(el => el.onclick = ev => {
+    const link = ev.target.closest && ev.target.closest("[data-open-task]");
+    if (link && link.dataset.openTask) { navTo(link.dataset.openTask); return; }
+    const expand = ev.target.closest && ev.target.closest("[data-expand-merge]");
+    if (expand) { state.expandedMerge = state.expandedMerge === expand.dataset.expandMerge ? null : expand.dataset.expandMerge; renderList(); return; }
+    // Rebuilding the row on click destroys any text selection made by a
+    // double-click. Keep the DOM stable when the ID itself is the target.
+    const onId = ev.target.closest && ev.target.closest(".tid");
+    selectTask(el.dataset.id, { keepList: !!onId || ev.detail > 1 });
+  });
+  $("taskList").ondblclick = ev => {
+    const el = ev.target.closest && ev.target.closest(".tid");
+    if (el) selectTaskIdText(el);
+  };
+}
+
+// Native double-click only selects one hyphen-separated fragment of a task ID.
+// Replace that with a range over the whole identifier, then try to copy it.
+// The selection stays visible so manual ⌘C / Ctrl+C works even when the
+// clipboard API is unavailable (e.g. a non-secure context).
+function selectTaskIdText(el) {
+  const id = (el.textContent || "").trim();
+  if (!id) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const hint = "Task ID selected — press ⌘C / Ctrl+C to copy";
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(id).then(
+      () => showToast("Task ID copied: " + id, "ok", 4000),
+      () => showToast(hint, "", 6000)
+    );
+  } else {
+    showToast(hint, "", 6000);
+  }
+}
+
+// Navigation through merge links keeps a short history so an operator can step
+// back to the task they came from after following a survivor/member link.
+function navTo(id) {
+  if (!id) return;
+  if (state.selected && state.selected !== id) state.navStack.push(state.selected);
+  if (state.navStack.length > 20) state.navStack.shift();
+  selectTask(id);
+}
+function navBack() {
+  const prev = state.navStack.pop();
+  if (prev) selectTask(prev);
+}
+
+const STATUS_TEXT = { done: "Completed", failed: "Failed", active: "Calling", waiting: "Awaiting Human", pending: "Pending", notrun: "Not executed", merged: "Merged", stopped: "Terminated" };
+const STATUS_FILL = { done: "#047857", failed: "#b91c1c", active: "#1d4ed8", waiting: "#b45309", pending: "#9ca3af", notrun: "#9ca3af", merged: "#7c3aed", stopped: "#0e7490" };
+
+// A member rebuilt from a merge fact may have no steps at all. Its merge
+// point still names the flow (e.g. "info:/processInfo"), so use that as
+// a fallback key when choosing the diagram instead of picking the first flow.
+function flowKeyFromMergePoint(f) {
+  const point = String((f && f.merge_point) || "");
+  const key = point.split(":/")[0];
+  return key ? key.toLowerCase() : "";
+}
+
+function taskFlowKey(f) {
+  for (const st of (f.steps || [])) {
+    for (const raw of [st.request_body, st.response_body]) {
+      if (!raw) continue;
+      try { const o = JSON.parse(raw); if (o && o.flow) return String(o.flow).toLowerCase(); } catch (_) {}
+    }
+  }
+  const tags = (f.steps || []).map(st => String(st.tag || ""));
+  if (tags.some(t => t === "timer-request" || t === "timer-fired" || t === "timer-cancelled")) return "timer";
+  if (tags.some(t => t === "info" || t === "infoInfo" || t.startsWith("el-"))) return "info";
+  if (tags.some(t => t === "reserve-stock" || t === "confirm-order" || t === "trigger-compensation")) return "saga";
+  return "";
+}
+
+function fallbackDiagram(f) {
+  let tags = state.pipeline.length ? state.pipeline.slice() : (f.steps || []).map(st => st.tag).filter(Boolean);
+  // A merge member restored only from PG can have zero recorded steps. Keep a
+  // minimal chain so both roles still get a visible, meaningful diagram.
+  if (!tags.length && f && f.merge_id) tags = ["ingest", "info", f.merge_next_tag || "infoInfo"];
+  const tagNames = {}, services = {}, nodes = [], edges = [];
+  tags.forEach((tag, i) => {
+    const name = TAG_NAMES[tag] || "Service " + (i + 1), sid = "fallback-svc-" + i;
+    services[sid] = { id: sid, name, address: "", port: 0, interfaces: [] };
+    nodes.push({ id: "fallback-node-" + i, type: "service", serviceId: sid, x: 160, y: 70 + i * 72, label: name });
+    tagNames["fallback-tag-" + i] = tag;
+  });
+  const endId = "fallback-node-" + tags.length, endSid = "fallback-svc-end";
+  services[endSid] = { id: endSid, name: "End", address: "", port: 0, interfaces: [] };
+  nodes.push({ id: endId, type: "service", serviceId: endSid, x: 160, y: 70 + tags.length * 72, label: "End", end: true });
+  tags.forEach((tag, i) => edges.push({ id: "fallback-edge-" + i, type: "call",
+    from: "fallback-node-" + i, to: i + 1 < tags.length ? "fallback-node-" + (i + 1) : endId,
+    tagId: "fallback-tag-" + i, interfaceId: "" }));
+  return { id: "fallback", name: "Task Flow", graph: { nodes, edges }, tags: tagNames, services };
+}
+
+// A flow name is user configurable, so it cannot be used as the only way to
+// identify a task's flow. Match by the tags that actually appear in the task's
+// steps: the Info Process uses info/infoInfo/el-*, while
+// the Saga Process uses the Saga step tags.
+function flowTagOverlap(flow, f) {
+  const tagNames = state.diagram.tags || {};
+  const used = new Set((f.steps || []).map(st => String(st.tag || "")));
+  const flowTags = new Set((((flow.graph || {}).edges) || [])
+    .map(e => tagNames[e.tagId]).filter(Boolean));
+  let score = 0;
+  flowTags.forEach(name => { if (used.has(name)) score++; });
+  return score;
+}
+
+function chooseDiagramFlow(f) {
+  const flows = state.diagram.flows || [];
+  if (!flows.length) return fallbackDiagram(f);
+  const key = taskFlowKey(f) || flowKeyFromMergePoint(f);
+  let chosen = flows[0], best = -1;
+  flows.forEach(x => {
+    const named = !!key && ((x.name || "") + " " + (x.id || "")).toLowerCase().includes(key);
+    // A matching name is a strong hint, but graph tags decide when names are
+    // renamed or do not contain the flow key at all.
+    const score = flowTagOverlap(x, f) * 10 + (named ? 1 : 0);
+    if (score > best) { best = score; chosen = x; }
+  });
+  return { ...chosen, tags: state.diagram.tags, services: state.diagram.services };
+}
+
+function taskFlowName(f) {
+  return chooseDiagramFlow(f).name || "Default Flow";
+}
+
+function podMatches(pod, address) {
+  const head = String(address || "").split(".")[0];
+  if (!head) return true;
+  const p = String(pod || "");
+  return p === head || p.startsWith(head + "-");
+}
+
+function nodeStatuses(f, graph, nodeMap, tagNames, services) {
+  const statuses = {};
+  const lastStep = {};
+  graph.nodes.forEach(n => { statuses[n.id] = "pending"; });
+  const visible = new Set(graph.nodes.filter(n => !n.hidden).map(n => n.id));
+  const mark = (id, st, requireResponse, order, emitter) => {
+    if (!visible.has(id) || (requireResponse && !st.response_at)) return;
+    // A retry (automatic node retry or workflow compensation retry) adds a new
+    // step to the same flow. The node reflects the latest attempt, so a 503
+    // followed by a 200 shows green; earlier failures stay visible in Call Details.
+    if (lastStep[id] !== undefined && order < lastStep[id]) return;
+    lastStep[id] = order;
+    // The emitter owns the decision to issue the call, not the downstream
+    // outcome. Order Service, the workflow engine's Saga Decision / Compensation
+    // and Durable Timer steps stay green once the call was emitted; a non-2xx response
+    // paints the receiving service (the failing hop) in Call Details.
+    statuses[id] = emitter
+      ? ((st.request_at || st.response_at) ? "done" : "active")
+      : (st.state === "error" ? "failed" : (st.response_at ? "done" : "active"));
+  };
+  const fanoutOf = st => {
+    try { return String(JSON.parse(st.request_body || "{}").fanout_target || ""); } catch (_) { return ""; }
+  };
+  // In a partial re-run the first recorded call is injected by the replay
+  // gateway, not emitted by the upstream node. That upstream node (and every
+  // node before it) was never executed in this task, so the injected call
+  // must not colour its source node.
+  // A partial re-run keeps the original taskid but replaces the stored
+  // result, so nodes before the start point have no steps in this run.
+  const partialReplay = !!f.replay_of && String(f.replay_from || "") !== "ingest";
+  const injectedTag = partialReplay ? String(f.replay_from || "") : "";
+  // Only the injected call of the CURRENT run has no executing source node.
+  // A sibling fan-out call preserved from an earlier run must still colour its
+  // upstream node, otherwise the untouched branch turns grey after a replay.
+  const stepRun = st => {
+    try { return String(JSON.parse(st.request_body || "{}").replay_run || ""); }
+    catch (_) { return ""; }
+  };
+  (f.steps || []).forEach((st, order) => {
+    (graph.edges || []).forEach(e => {
+      if (tagNames[e.tagId] !== st.tag) return;
+      // The reserved terminated call goes to a sink. Colour the service that
+      // stopped the flow in the dedicated block below, not the sink.
+      if (st.tag === "terminated") return;
+      // A conditional fan-out connection is reached only by the call that
+      // names that branch. Otherwise replaying one terminal call would colour
+      // the sibling terminal node as if it had run too.
+      const cond = (e.conditions || []).find(c => c.name === "x-fanout");
+      if (cond && cond.value !== fanoutOf(st)) return;
+      // The upstream node emitted this call. Its registered address identifies
+      // which Pod reported the event, so ignore a step recorded by another Pod.
+      if (!(partialReplay && st.tag === injectedTag && stepRun(st) === String(f.replay_run || ""))) {
+        const node = nodeMap[e.from], svc = services[node && node.serviceId];
+        if (visible.has(e.from) && (!svc || podMatches(st.pod, svc.address))) mark(e.from, st, false, order, true);
+      }
+      // The downstream node received the call. A terminal node may have no
+      // outgoing edge at all, so color it from its inbound connection once
+      // the call has a response; the edge itself uniquely identifies it.
+      mark(e.to, st, true, order);
+    });
+  });
+  // A merge restored from PG may have no Kafka steps left. The merge fact
+  // still proves that everything up to the algorithm node ran: paint that
+  // path completed instead of leaving the whole diagram white.
+  if (f.merge_id && !(f.steps || []).length) {
+    const vNodes = graph.nodes.filter(n => visible.has(n.id) && services[n.serviceId]);
+    const vEdges = (graph.edges || []).filter(e => !e.hidden && visible.has(e.from) && visible.has(e.to));
+    const mergeNode = locateMergeNode(f, vNodes, vEdges, nodeMap, tagNames, services);
+    if (mergeNode) {
+      const upstream = new Set([mergeNode]), queue = [mergeNode];
+      while (queue.length) {
+        const cur = queue.shift();
+        vEdges.forEach(e => {
+          if (e.to === cur && !upstream.has(e.from)) { upstream.add(e.from); queue.push(e.from); }
+        });
+      }
+      upstream.forEach(id => { if (visible.has(id)) statuses[id] = "done"; });
+      if (!isMergedMember(f) && f.status === "running") {
+        vEdges.forEach(e => {
+          if (e.from === mergeNode && visible.has(e.to) && statuses[e.to] === "pending") statuses[e.to] = "active";
+        });
+      }
+    }
+  }
+  // A partial re-run starts at one node: everything before it, and any
+  // fan-out branch it did not call, was never executed in this task. Those
+  // nodes are not "waiting" — show them explicitly as Not executed.
+  // A full re-run from Ingestion (replay_from = "ingest") executes every node,
+  // so it keeps the normal running/pending semantics.
+  if (f.replay_of && String(f.replay_from || "") !== "ingest" &&
+      (f.status === "completed" || f.status === "failed")) {
+    Object.keys(statuses).forEach(id => {
+      if (statuses[id] === "pending") statuses[id] = "notrun";
+    });
+  }
+  // A merged member stops at the algorithm node: that node is highlighted as
+  // MERGED and every downstream node is explicitly Not executed.
+  if (isMergedMember(f)) {
+    const edge = (graph.edges || []).find(e => tagNames[e.tagId] === String(f.merge_next_tag || ""));
+    if (edge && visible.has(edge.from)) {
+      statuses[edge.from] = "merged";
+      const seen = new Set([edge.from]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        (graph.edges || []).forEach(e => {
+          if (seen.has(e.from) && !seen.has(e.to)) { seen.add(e.to); changed = true; }
+        });
+      }
+      seen.forEach(id => { if (id !== edge.from && visible.has(id)) statuses[id] = "notrun"; });
+    }
+  }
+  // A terminated task is marked on the service that ended it: the node that
+  // received the stop tag. Everything downstream was never executed.
+  if (f.status === "terminated") {
+    const edges = (graph.edges || []).filter(e => !e.hidden && visible.has(e.from) && visible.has(e.to));
+    const tagOf = e => tagNames[e.tagId] || "";
+    let stopEdges = f.stop_tag ? edges.filter(e => tagOf(e) === f.stop_tag) : [];
+    if (!stopEdges.length) stopEdges = edges.filter(e => tagOf(e) === "terminated");
+    const stopped = new Set();
+    stopEdges.forEach(e => {
+      if (visible.has(e.to)) stopped.add(e.to);
+      else if (visible.has(e.from)) stopped.add(e.from);
+    });
+    const seen = new Set(stopped);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      edges.forEach(e => {
+        if (seen.has(e.from) && !seen.has(e.to)) { seen.add(e.to); changed = true; }
+      });
+    }
+    seen.forEach(id => {
+      if (!visible.has(id)) return;
+      if (stopped.has(id)) statuses[id] = "stopped";
+      else if (statuses[id] !== "stopped") statuses[id] = "notrun";
+    });
+  }
+  // A MANUAL node that owns the current call is waiting for a person even if
+  // the HTTP call already returned. Paint it amber instead of green so it is
+  // never confused with a completed node. Never hide a real failure/merge.
+  manualWaitingNodes(f, graph, tagNames, services).forEach(id => {
+    if (!visible.has(id)) return;
+    if (statuses[id] === "failed" || statuses[id] === "stopped" || statuses[id] === "merged") return;
+    statuses[id] = "waiting";
+  });
+  durableWaitingNodes(f, graph, tagNames).forEach(id => {
+    if (!visible.has(id)) return;
+    if (statuses[id] === "failed" || statuses[id] === "stopped" || statuses[id] === "merged") return;
+    statuses[id] = "waiting";
+  });
+  return statuses;
+}
+
+// Preserve the exact node coordinates authored in Visual Orchestration.
+// Rank-based spacing used to stretch hand-arranged graphs vertically, so the
+// tracking diagram no longer matched the design canvas.
+function compactLayout(nodes) {
+  const minX = Math.min(...nodes.map(n => n.x));
+  const minY = Math.min(...nodes.map(n => n.y));
+  const out = {};
+  nodes.forEach(n => {
+    out[n.id] = { x: 12 + (n.x - minX), y: 12 + (n.y - minY) };
+  });
+  return out;
+}
+
+// Find the diagram node where the merge happened. The outgoing call named by
+// merge_next_tag identifies it in the normal case; if catalog tags were
+// renamed, the interface path carried by merge_point is the fallback.
+function locateMergeNode(f, vn, ve, nodeMap, tagNames, services) {
+  if (!f || !f.merge_id) return "";
+  const next = String(f.merge_next_tag || "");
+  const edge = ve.find(e => next && tagNames[e.tagId] === next);
+  if (edge && nodeMap[edge.from]) return edge.from;
+  const point = String(f.merge_point || "");
+  const path = point.includes(":/") ? point.slice(point.indexOf(":") + 1) : "";
+  if (path) {
+    const hit = vn.find(n => ((services[n.serviceId] || {}).interfaces || []).some(i => i.path === path));
+    if (hit) return hit.id;
+  }
+  return "";
+}
+
+function externalActorUrl(n, f) {
+  const a = n && n.config && n.config.externalActor;
+  if (!a || typeof a.url !== "string" || !/^https?:\/\//i.test(a.url)) return "";
+  let u = a.url.replace(/^http:\/\/localhost(?=:|\/|$)/i, "http://" + (location.hostname || "localhost"));
+  if (f && f.taskid) u += (u.includes("?") ? "&" : "?") + "taskid=" + encodeURIComponent(f.taskid);
+  return u;
+}
+
+function renderFlowDiagram(f) {
+  const chosen = chooseDiagramFlow(f), g = chosen.graph || {}, rawNodes = g.nodes || [];
+  const nodeMap = {}, tagNames = chosen.tags || {}, services = chosen.services || {};
+  rawNodes.forEach(n => { nodeMap[n.id] = n; });
+  const vn = rawNodes.filter(n => !n.hidden && services[n.serviceId]);
+  const ve = (g.edges || []).filter(e => !e.hidden && !nodeMap[e.from]?.hidden && !nodeMap[e.to]?.hidden);
+  if (!vn.length) return '<div class="section-title">Flow Diagram</div><div class="empty">No orchestration graph available.</div>';
+  // A terminal node has no outgoing call, so nothing downstream can be
+  // re-executed from it. In this flow the last two nodes (/publishInfo and /distributeInfo)
+  // are both terminal. Their branch is still replayable from the recorded
+  // fan-out call in Call Details via "Re-run here".
+  const hasOutgoing = new Set(ve.filter(e => !nodeMap[e.from]?.end).map(e => e.from));
+  const isTerminal = n => !!n.end || !hasOutgoing.has(n.id);
+  const pos = compactLayout(vn), statuses = nodeStatuses(f, g, nodeMap, tagNames, services);
+  const width = 272, height = 68, minX = 0, minY = 0;
+  // Cross-task links are drawn to the right of the merge node so they never
+  // collide with edge labels. One square box per counterpart, stacked down.
+  const mergeNode = locateMergeNode(f, vn, ve, nodeMap, tagNames, services);
+  const mergeLinks = mergeDiagramLinks(f);
+  const linkW = 104, linkH = 18, linkGap = 6;
+  const linkX = mergeNode ? pos[mergeNode].x + width + 14 : 0;
+  const linkY0 = mergeNode ? pos[mergeNode].y + 8 : 0;
+  const linkBottom = linkY0 + Math.max(0, mergeLinks.length - 1) * (linkH + linkGap) + linkH;
+  const maxX = Math.max(...vn.map(n => pos[n.id].x + width), mergeLinks.length ? linkX + linkW : 0) + 12;
+  const maxY = Math.max(...vn.map(n => pos[n.id].y + height + (externalActorUrl(n, f) ? 26 : 0)), mergeLinks.length ? linkBottom : 0) + 12;
+  const mergeLinkSvg = mergeNode && mergeLinks.length ? `
+    <g class="fd-merge-links">
+      <path class="fd-merge-stem" d="M ${pos[mergeNode].x + width} ${pos[mergeNode].y + height / 2} H ${linkX - 8} V ${linkY0 + linkH / 2} V ${linkBottom - linkH / 2}"/>
+      ${mergeLinks.map((l, i) => {
+        const y = linkY0 + i * (linkH + linkGap);
+        return `<g class="fd-merge-link" data-open-task="${esc(l.id)}" transform="translate(${linkX},${y})">
+          <path class="fd-merge-stem" d="M -8 ${linkH / 2} H 0"/>
+          <rect width="${linkW}" height="${linkH}" rx="6"/>
+          <text x="${linkW / 2}" y="${linkH / 2 + 3.5}" text-anchor="middle">→ ${esc(shortTaskId(l.id))}</text>
+          <title>Open ${esc(l.role === "survivor" ? "survivor" : "merged member")} ${esc(l.id)}</title>
+        </g>`;
+      }).join("")}
+    </g>` : "";
+  // Edges may connect adjacent ranks vertically (down or up) or run horizontally
+  // within one rank. Keeping every edge inside the gap between two ranks means
+  // no line ever crosses a node box, regardless of flow direction.
+  const edgeGeom = e => {
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) return null;
+    const ah = a.y + height / 2, bh = b.y + height / 2;
+    if (Math.abs(a.y - b.y) < height) {
+      const right = b.x >= a.x;
+      const x1 = right ? a.x + width : a.x;
+      const x2 = right ? b.x : b.x + width;
+      const mx = (x1 + x2) / 2;
+      return {
+        d: `M ${x1} ${ah} H ${x2}`, dir: "h", mx, my: ah,
+        labelX: mx, labelY: ah - 20,
+        btnX: mx, btnY: ah + 6, retryX: mx + 30, retryY: ah - 36,
+      };
+    }
+    const down = b.y > a.y, sign = down ? 1 : -1;
+    const x1 = a.x + width / 2, x2 = b.x + width / 2;
+    const y1 = down ? a.y + height : a.y;
+    const y2 = down ? b.y : b.y + height;
+    const dy = Math.max(12, Math.abs(y2 - y1) * .35);
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    return {
+      d: `M ${x1} ${y1} C ${x1} ${y1 + sign * dy}, ${x2} ${y2 - sign * dy}, ${x2} ${y2}`,
+      dir: down ? "down" : "up", mx, my,
+      labelX: mx, labelY: my - 5,
+      btnX: mx, btnY: down ? y1 + 4 : y1 - 20,
+      retryX: mx + 30, retryY: down ? y1 + 4 : y1 - 20,
+    };
+  };
+  const edgeSvg = ve.map(e => {
+    const target = nodeMap[e.to], svc = services[target && target.serviceId];
+    const fromNode = nodeMap[e.from], fromSvc = services[fromNode && fromNode.serviceId];
+    const fromLabel = (fromNode && fromNode.label) || (fromSvc && fromSvc.name) || "upstream";
+    const iface = ((svc && svc.interfaces) || []).find(i => i.id === e.interfaceId);
+    const tag = tagNames[e.tagId] || "?";
+    const api = iface ? `${iface.method} ${iface.path}` : "API";
+    const dest = svc ? (svc.name || svc.address || "") : "";
+    const g = edgeGeom(e);
+    if (!g) return "";
+    const { d, mx, labelX, labelY, btnX, btnY, retryX, retryY } = g;
+    // Put the label in the middle of the gap between the two nodes. With the
+    // wider rank spacing there is room for RUN + retry badges above it, two
+    // label lines and the curve behind them.
+    const retriedEdge = !!f.retry_of && tag === f.retry_of && !!f.retry_count;
+    const retryMax = f.retry_max || state.nodeModes.max_retries || 3;
+    const retryReason = String(f.retry_reason || "non-2xx downstream response");
+    // The count lives on the retried call's edge, above the ordinary label.
+    // A retry is one re-issued /output/{tag} call, so no node owns the count.
+    const retryEdgeBadge = retriedEdge ? `<g class="fd-retry-edge-badge">
+        <rect x="${retryX}" y="${retryY}" width="104" height="15" rx="7"/>
+        <text x="${retryX + 52}" y="${retryY + 11}" text-anchor="middle">↻ RETRY ${f.retry_count}/${retryMax}</text>
+        <title>Flow-engine re-issued ${esc(tag)} ${f.retry_count}/${retryMax} times on behalf of the upstream node · ${esc(retryReason)}</title></g>` : "";
+    // The RUN pill sits on the line itself, right below the source node. It
+    // replays this edge's recorded /output/{tag} call, so the downstream node
+    // and the rest of the chain run again while the source node does not.
+    const edgeReplay = replayEdgeStep(f, e, tagNames);
+    const canReplayEdge = replayEnabled() && !edgeReplay.unavailable &&
+      replayStartAllowed(f, edgeReplay.tag) && !manualWaitingStepBlocked(f, edgeReplay);
+    const replayBtn = canReplayEdge ? `<g class="fd-replay fd-edge-replay" data-replay-span="${esc(edgeReplay.spanid)}">
+        <rect x="${btnX - 26}" y="${btnY}" width="52" height="16" rx="6"/>
+        <text x="${btnX}" y="${btnY + 11}" text-anchor="middle">↻ RUN</text>
+        <title>Re-run this line's ${esc(edgeReplay.tag)} call${edgeReplay.fanout ? " (fanout=" + esc(edgeReplay.fanout) + ")" : ""} — downstream steps run again without re-running ${esc(fromLabel)}</title></g>` : "";
+    return `<path class="fd-edge${retriedEdge ? " fd-edge-retried" : ""}" d="${d}" marker-end="url(#fdArrow)"/>
+      ${retryEdgeBadge}${replayBtn}
+      <text class="fd-edge-label" x="${labelX}" y="${labelY}" text-anchor="middle">
+        <tspan x="${labelX}">${esc(tag)} → ${esc(api)}</tspan>
+        <tspan x="${labelX}" dy="14" class="fd-edge-dest">${esc(dest)}</tspan>
+        ${f.merge_id && tag === String(f.merge_next_tag || "") ? `<tspan x="${labelX}" dy="14" class="fd-edge-dest">merge=${esc(f.merge_id)}</tspan>` : ""}
+      </text>`;
+  }).join("");
+  const nodeSvg = vn.map(n => {
+    const p = pos[n.id], svc = services[n.serviceId], st = statuses[n.id] || "pending";
+    const addr = svc.address ? `${svc.address}:${svc.port}` : svc.name;
+    // Re-run controls live on the lines (edges), not on nodes: clicking a
+    // node opens its service page, while clicking a line replays that call
+    // and everything downstream without re-executing the node above it.
+    const leaf = isTerminal(n);
+    const mode = nodeModeFor(n, svc, leaf), manual = mode === "manual";
+    const waitingManual = statuses[n.id] === "waiting";
+    const mergeEdge = ve.find(e => tagNames[e.tagId] === String(f.merge_next_tag || ""));
+    const faninBadge = isMergeSurvivor(f) && mergeEdge && mergeEdge.from === n.id
+      ? `<text class="fd-fanin" x="12" y="63">${mergedCount(f)} in → 1 out</text>` : "";
+    const mergedBadge = isMergedMember(f) && mergeEdge && mergeEdge.from === n.id
+      ? `<text class="fd-merged" x="${width - 56}" y="19" text-anchor="end">MERGED</text>` : "";
+    const stopReason = String(f.stop_reason || "Stopped by early-stop policy");
+    const stopBadge = st === "stopped"
+      ? `<text class="fd-stop-reason" x="12" y="63"><title>${esc(stopReason)}</title>${esc(shortReason(stopReason, 36))}</text>` : "";
+    // A leaf node only gets notified (it has no downstream call of its own),
+    // so AUTO/MANUAL and the timeout/retry policy do not apply to it at all.
+    const maxRetries = state.nodeModes.max_retries || 3;
+    const timeoutSec = nodeTimeoutFor(n, svc);
+    const modeX = n.end ? width - 110 : width - 62;
+    const modeTitle = leaf
+      ? "Notification-only leaf node: receives the last call, has no downstream call, so no AUTO/MANUAL, no timeout and no automatic retry"
+      : (manual ? "Manual node: waits for a human decision, no timeout and no automatic retry"
+        : `Automatic node: flow-engine retries up to ${maxRetries} times when the downstream call returns a non-2xx status (429 is overload, not retried)`);
+    const modeBadge = `<g class="fd-mode-badge ${mode}">
+        <rect x="${modeX}" y="8" width="52" height="16" rx="8"/>
+        <text x="${modeX + 26}" y="19" text-anchor="middle">${leaf ? "NOTIFY" : (manual ? "MANUAL" : "AUTO")}</text>
+        <title>${modeTitle}</title></g>`;
+    const nodeTitle = waitingManual
+      ? "Awaiting human decision — click to open the operator confirmation page (re-run is disabled until confirmed)"
+      : `Click to open the ${esc(svc.name || svc.address || "service")} page`;
+    const actor = n.config && n.config.externalActor, actorUrl = externalActorUrl(n, f);
+    const actorCallout = actorUrl ? `<g class="fd-actor" data-actor-url="${esc(actorUrl)}" transform="translate(${p.x},${p.y + height + 5})">
+      <rect width="${width}" height="20" rx="6"/>
+      <text x="10" y="13.5">EXTERNAL · ${esc((actor && actor.name) || "External actor")} ↗</text>
+      <title>Open ${esc((actor && actor.name) || "external actor")} console${f && f.taskid ? " for task " + esc(f.taskid) : ""}</title>
+    </g>` : "";
+    return `<g class="fd-node ${st}" data-service-id="${esc(svc.id)}" transform="translate(${p.x},${p.y})">
+      <title>${nodeTitle}</title>
+      <rect class="fd-body" width="${width}" height="${height}" rx="10"/>
+      <text class="fd-title" x="12" y="19">${esc(n.label || svc.name)}</text>
+      <text class="fd-addr mono" x="12" y="34">${esc(addr)}</text>
+      <text class="fd-status" x="12" y="52" fill="${STATUS_FILL[st]}">${STATUS_TEXT[st]}</text>
+      ${n.end ? `<rect x="${width - 54}" y="8" width="44" height="16" rx="8" fill="#d1fae5"/><text class="fd-end" x="${width - 32}" y="19" text-anchor="middle">END</text>` : ""}
+      ${mergedBadge}${faninBadge}${stopBadge}${modeBadge}
+    </g>${actorCallout}`;
+  }).join("");
+  return `<div class="section-title">Flow Diagram · ${esc(chosen.name || "Flow")}</div>
+    <div class="flow-diagram"><svg width="${maxX - minX}" height="${maxY - minY}" viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}" preserveAspectRatio="xMidYMid meet">
+      <defs><marker id="fdArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8aa9e8"/></marker></defs>
+      ${edgeSvg}${mergeLinkSvg}${nodeSvg}</svg>
+      <div class="fd-legend">Green = completed · Cyan = terminated at this service · Red = failed (the receiving service did not return 2xx) · Blue = calling (in progress) · Amber = awaiting human at a MANUAL node or a durable wait / timer / fan-out step · Grey = not executed / pending · Purple box = click to open the merged counterpart · An emitter node stays green after issuing its call even when the downstream fails · AUTO = flow-engine retries ≤ ${state.nodeModes.max_retries || 3} when the downstream call returns a non-2xx status (429 is overload, not retried) · MANUAL = human node, no timeout/retry · NOTIFY = leaf node, only notified (no AUTO/MANUAL, no timeout/retry) · ↻ RUN on a line = re-run that line's call (downstream steps only, the node above is not re-executed) · Orange edge + ↻ RETRY n/3 = the call the flow-engine re-issued on behalf of its upstream node (count is on the edge, not on a node)</div></div>`;
+}
+
+// Resolve each tag to the downstream service(s) and REST interface(s) it
+// invokes, using the same orchestration graph that draws the flow diagram.
+// Clicking a node opens its service page; RUN pills sit on the lines instead.
+function bindFlowDiagramClicks(root) {
+  root.onclick = ev => {
+    const actor = ev.target.closest && ev.target.closest(".fd-actor[data-actor-url]");
+    if (actor) {
+      ev.preventDefault();
+      window.open(actor.dataset.actorUrl, "_blank");
+      return;
+    }
+    const node = ev.target.closest && ev.target.closest(".fd-node[data-service-id]");
+    if (!node) return;
+    ev.preventDefault();
+    window.open("/service/" + encodeURIComponent(node.dataset.serviceId), "_blank");
+  };
+}
+
+// A tag may fan out to several connections (e.g. fusionInfo goes to both
+// Info Assessment and Distribution); each connection's x-fanout
+// condition tells us which parallel branch that target serves.
+function callTargets(f) {
+  const chosen = chooseDiagramFlow(f), g = chosen.graph || {};
+  const tagNames = chosen.tags || {}, services = chosen.services || {};
+  const nodeMap = {};
+  (g.nodes || []).forEach(n => { nodeMap[n.id] = n; });
+  const out = {};
+  (g.edges || []).forEach(e => {
+    const tag = tagNames[e.tagId];
+    if (!tag) return;
+    const node = nodeMap[e.to], svc = services[node && node.serviceId];
+    if (!svc) return;
+    const iface = (svc.interfaces || []).find(i => i.id === e.interfaceId);
+    const cond = (e.conditions || []).find(c => c.name === "x-fanout");
+    const entry = {
+      service: svc.name || svc.address || "",
+      address: svc.address ? svc.address.split(".")[0] : "",
+      port: svc.port || 0,
+      method: iface ? iface.method : "POST",
+      path: iface ? iface.path : "",
+      fanout: cond ? cond.value : ""
+    };
+    (out[tag] = out[tag] || []).push(entry);
+  });
+  return out;
+}
+
+// Order Call Details by the orchestration chain rather than Kafka arrival
+// order, so the tag -> service -> interface sequence reads top-down. The
+// request timestamp on each entry is still shown, so no timing data is lost.
+function flowTagOrder(f) {
+  const chosen = chooseDiagramFlow(f), g = chosen.graph || {};
+  const tagNames = chosen.tags || {}, order = {};
+  (g.edges || []).forEach((e, i) => {
+    const tag = tagNames[e.tagId];
+    if (tag && !(tag in order)) order[tag] = i;
+  });
+  return order;
+}
+
+// Manual re-run -----------------------------------------------------------
+// Every line (edge) is one /output/{tag} call into the downstream node.
+// Re-issuing that call through flow-agent re-executes only the downstream node
+// and every hop after it; the node above the line is not re-run. The terminal
+// tag fans out into two calls with one tag, so its x-fanout condition selects
+// the right recorded step.
+function replayEnabled() { return !FORCE_DEMO && !state.offline; }
+
+// A step tag is a legal replay entry for this flow. Members are terminal; a
+// survivor starts at merge_next_tag (infoInfo in the info demo) and everything
+// before it - Ingestion and the merge point itself - is locked.
+function replayStartAllowed(f, stepTag) {
+  if (!f || isMergedMember(f)) return false;
+  if (!isMergeSurvivor(f)) return true;
+  const next = String(f.merge_next_tag || "");
+  if (!next) return false;
+  const order = flowTagOrder(f);
+  if (!(stepTag in order) || !(next in order)) return stepTag === next;
+  return order[stepTag] >= order[next];
+}
+
+// Resolve a diagram line to the recorded call that travelled on it. A line
+// with no recorded step (not executed in this task, or a branch that was
+// skipped by a partial re-run) has no RUN control.
+function replayEdgeStep(f, e, tagNames) {
+  const tag = tagNames[e.tagId] || "";
+  if (!tag) return { unavailable: true, label: "?" };
+  const cond = (e.conditions || []).find(c => c.name === "x-fanout");
+  const fanout = cond ? cond.value : "";
+  const steps = (f.steps || []).filter(s => s.tag === tag);
+  if (!steps.length) return { unavailable: true, label: tag };
+  let step = steps[0];
+  if (fanout) {
+    const match = steps.find(s => {
+      try { return String(JSON.parse(s.request_body || "{}").fanout_target || "") === fanout; }
+      catch (_) { return false; }
+    });
+    if (!match) return { unavailable: true, label: tag };
+    step = match;
+  }
+  return { spanid: step.spanid, tag, label: tag, fanout };
+}
+
+function setReplayMsg(text, cls) {
+  const el = $("replayMsg");
+  el.textContent = text;
+  el.className = "replay-msg" + (cls ? " " + cls : "");
+}
+
+function showToast(text, kind, ttl) {
+  const el = document.createElement("div");
+  el.className = "toast" + (kind ? " " + kind : "");
+  if (kind === "run") {
+    const spin = document.createElement("i");
+    spin.className = "spin";
+    el.appendChild(spin);
+  }
+  const label = document.createElement("span");
+  label.textContent = text;
+  el.appendChild(label);
+  $("toastStack").appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    setTimeout(() => el.remove(), 250);
+  }, ttl || 4500);
+  return el;
+}
+
+// A re-run replaces the result from the selected call onward. Clear those
+// Call Details immediately so stale request/response payloads are not shown
+// while the new execution is in flight. Return a snapshot to restore on error.
+function clearReplayTail(f, req) {
+  if (!f || !Array.isArray(f.steps)) return null;
+  const previous = {
+    steps: f.steps.slice(), events: (f.events || []).slice(),
+    status: f.status, ended_at: f.ended_at, current: f.current
+  };
+  let idx = -1;
+  if (req.spanid) idx = f.steps.findIndex(s => s.spanid === req.spanid);
+  else if (req.tag) idx = f.steps.findIndex(s => s.tag === req.tag);
+  else if (req.entry) idx = 0;
+  if (idx < 0) idx = f.steps.length;
+  // Keep raw events for the preserved upstream steps; only the tail's
+  // payloads are stale and must disappear while the new run is in flight.
+  const keptSpans = new Set(f.steps.slice(0, idx).map(s => s.spanid).filter(Boolean));
+  f.steps = f.steps.slice(0, idx);
+  f.events = (f.events || []).filter(ev => ev.spanid && keptSpans.has(ev.spanid));
+  f.status = "running";
+  f.ended_at = null;
+  f.current = req.entry ? "ingest" : (req.tag || f.current || "");
+  renderDetail();
+  return previous;
+}
+
+function restoreReplayTail(f, previous) {
+  if (!f || !previous) return;
+  f.steps = previous.steps;
+  f.events = previous.events;
+  f.status = previous.status;
+  f.ended_at = previous.ended_at;
+  f.current = previous.current;
+  renderDetail();
+}
+
+async function cancelTask(taskid, reason) {
+  try {
+    const r = await fetch("/api/v1/flows/" + encodeURIComponent(taskid) + "/cancel", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason || "" })
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error || "HTTP " + r.status);
+    }
+    showToast("Task cancelled: " + taskid, "ok", 4000);
+    state.detail = null; state.selected = null;
+    await refresh();
+  } catch (err) {
+    setReplayMsg("Cancel failed: " + err.message, "err");
+    showToast("Cancel failed: " + err.message, "err", 6000);
+  }
+}
+
+async function doReplay(req) {
+  const f = state.detail;
+  const label = req.entry ? "ingest" : (req.tag || "selected call");
+  if (!f) {
+    setReplayMsg("Select a task first.", "err");
+    showToast("Select a task first.", "err");
+    return;
+  }
+  if (!replayEnabled()) {
+    setReplayMsg("Re-run needs a live flow-engine backend.", "err");
+    showToast("Re-run needs a live flow-engine backend.", "err");
+    return;
+  }
+  // Server-side gate is authoritative; keep this client check so disabled
+  // controls cannot be triggered by a stray event handler.
+  if (isMergedMember(f)) {
+    setReplayMsg("Merged tasks cannot be re-run; re-run the survivor instead.", "err");
+    showToast("Merged tasks cannot be re-run.", "err");
+    return;
+  }
+  if (isMergeSurvivor(f) && (!replayStartAllowed(f, req.tag || "") || req.entry)) {
+    setReplayMsg("Re-run of a merged task must start at " + (f.merge_next_tag || "the call after the merge point") + ".", "err");
+    showToast("Re-run must start at " + (f.merge_next_tag || "the merge point's next call"), "err");
+    return;
+  }
+  if (!req.entry && manualWaitingStepBlocked(f, { tag: req.tag })) {
+    setReplayMsg("Task is awaiting a human decision at a MANUAL node; confirm the pending assessment before re-running.", "err");
+    showToast("Confirm the pending assessment before re-running this MANUAL node.", "err");
+    return;
+  }
+  const previous = clearReplayTail(f, req);
+  // Keep the operator on this task while background SSE refreshes arrive, so
+  // a filter no longer matching the replayed task cannot yank the detail pane
+  // to an unrelated task.
+  state.replayPinUntil = Date.now() + 30000;
+  setReplayMsg("Re-running…", "");
+  // Give immediate feedback before the network round trip: RUN controls
+  // can look inert for a second while the proxy executes the replayed call.
+  showToast(`Re-run started on ${f.taskid} from ${label}`, "run", 12000);
+  try {
+    const r = await fetch("/api/v1/flows/" + encodeURIComponent(f.taskid) + "/replay", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(Object.assign({ new_task: false }, req))
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    const ok = d.downstream_status >= 200 && d.downstream_status < 300;
+    setReplayMsg(`Re-run ${d.taskid} from ${d.from} · downstream HTTP ${d.downstream_status}`, ok ? "ok" : "err");
+    showToast(`Re-run accepted from ${d.from} · HTTP ${d.downstream_status}`, ok ? "ok" : "err", 5000);
+    // The taskid never changes. Wait for the first event carrying this run's
+    // id before stopping the spinner; Kafka needs a moment to fold it in.
+    // Only the detail panel is refreshed in place — never the whole page.
+    for (let i = 0; i < 20; i++) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const detail = await refreshDetailInPlace(d.taskid);
+      if (detail && detail.replay_run === d.run_id && (detail.steps || []).length) break;
+    }
+    await refreshDetailInPlace(d.taskid);
+  } catch (err) {
+    restoreReplayTail(f, previous);
+    setReplayMsg("Re-run failed: " + err.message, "err");
+    showToast("Re-run failed: " + err.message, "err", 8000);
+  }
+}
+
+// Local refresh after a re-run: fetch just the open task and redraw its detail
+// in place. The task list, stats bar and scroll position are left untouched;
+// the normal background refresh updates them without ever changing selection.
+async function refreshDetailInPlace(taskid) {
+  if (FORCE_DEMO || state.offline || !taskid) return null;
+  try {
+    const r = await fetch("/api/v1/flows/" + encodeURIComponent(taskid), { cache: "no-store" });
+    if (!r.ok) return null;
+    const detail = await r.json();
+    const i = state.flows.findIndex(x => x.taskid === taskid);
+    if (i >= 0) state.flows[i] = detail;
+    if (state.selected === taskid) {
+      state.detail = detail;
+      renderDetail();
+    }
+    return detail;
+  } catch (_) { return null; }
+}
+
+function replayFromStep(spanid) {
+  const f = state.detail;
+  if (!f) return;
+  const st = (f.steps || []).find(s => s.spanid === spanid);
+  if (!st) { setReplayMsg("Step not found.", "err"); return; }
+  doReplay({ entry: false, spanid, tag: st.tag });
+}
+
+function renderTimeline(f) {
+  const order = flowTagOrder(f);
+  const steps = [...(f.steps || [])].sort((a, b) => {
+    const ai = order[a.tag], bi = order[b.tag];
+    if (ai !== undefined && bi !== undefined && ai !== bi) return ai - bi;
+    if (ai !== undefined) return -1;
+    if (bi !== undefined) return 1;
+    return a.seq - b.seq;
+  });
+  if (!steps.length) return '<div class="empty">No call steps yet</div>';
+  const targets = callTargets(f);
+  return `<div class="section-title">Call Details</div><div class="timeline">${steps.map((st, i) => {
+    const c = st.state === "error" ? "var(--failed)" : st.response_at ? "var(--completed)" : "var(--calling)";
+    const list = targets[st.tag] || [];
+    // For a fan-out tag the request body carries fanout_target, so each
+    // Call Details entry shows the exact downstream service it invoked.
+    let wanted = "";
+    try { const b = JSON.parse(st.request_body || "{}"); wanted = String(b.fanout_target || ""); } catch (_) {}
+    const t = list.find(x => x.fanout && x.fanout === wanted) || list[0];
+    const svc = t ? t.service : (st.pod || "Unknown service");
+    const api = t && t.path ? `${t.method} ${t.path}` : `${st.method || ""} ${st.path || ""}`.trim();
+    const addr = t && t.address ? `${t.address}${t.port ? ":" + t.port : ""}` : "";
+    return `<div class="tl-item" style="--c:${c}">
+      <div class="tl-head"><b>${i + 1}. ${esc(st.tag)}</b>
+        ${wanted ? `<span class="badge fanout">fanout=${esc(wanted)}</span>` : ""}
+        ${st.tag === "terminated" && f.stop_reason ? `<span class="badge terminated">${esc(shortReason(f.stop_reason, 60))}</span>` : ""}
+        <span class="badge ${st.state}">${st.response_at ? (st.state === "error" ? "Failed" : "Success") : "Calling"}</span>
+        ${st.status ? `<span class="mono" style="font-size:12px;color:var(--muted)">HTTP ${esc(st.status)}</span>` : ""}
+        ${replayEnabled() && replayStartAllowed(f, st.tag) && !manualWaitingStepBlocked(f, st) ? `<button class="tl-replay" data-replay-span="${esc(st.spanid || "")}" title="${wanted ? "Re-run this fan-out branch only" : "Re-run from this call"}">↻ Re-run here</button>` : ""}</div>
+      <div class="tl-call"><span class="tl-arrow">→</span>
+        <span class="tl-svc">${esc(svc)}</span>
+        ${api ? `<span class="tl-api mono">${esc(api)}</span>` : ""}
+        ${addr ? `<span class="tl-addr mono">${esc(addr)}</span>` : ""}</div>
+      <div class="tl-sub mono">${esc(st.method)} ${esc(st.path)} · span=${esc(st.spanid || "-")} · parent=${esc(st.parent_spanid || "-")}</div>
+      <div class="tl-sub">${esc(st.pod || "-")} · Started ${fmtTime(st.request_at)} · ${st.response_at ? "Duration " + (st.duration_ms || 0) + "ms" : "Awaiting response"}</div>
+      ${(st.request_body || st.response_body) ? `<details open><summary>View Payload</summary>
+        ${st.request_body ? `<pre>Request: ${esc(prettyBody(st.request_body))}</pre>` : ""}
+        ${st.response_body ? `<pre>Response: ${esc(prettyBody(st.response_body))}</pre>` : ""}</details>` : ""}
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function renderEvents(f) {
+  const events = [...(f.events || [])].reverse();
+  if (!events.length) return "";
+  return `<details style="margin-top:18px"><summary>Raw Events (${events.length})</summary>
+    <div style="margin-top:10px">${events.map(e => `<div class="event-row">
+      <span class="ph mono">${esc(e.phase)}</span><span class="mono">${esc(e.tag)}</span>
+      <span style="color:var(--muted)">${esc(e.status || "")}</span>
+      <span class="tm mono">${fmtTime(e.timestamp)}</span>
+      ${e.body ? `<span class="mono" style="flex-basis:100%;color:var(--muted);white-space:pre-wrap;word-break:break-all">${esc(prettyBody(e.body))}</span>` : ""}
+      </div>`).join("")}</div></details>`;
+}
+
+function renderMergeInfo(f) {
+  if (!f || !f.merge_id) return "";
+  const member = isMergedMember(f);
+  const survivor = f.merge_survivor || f.merged_into || "";
+  const members = f.merge_members || [];
+  const chips = members.length ? members.map(m =>
+    `<button class="merge-rel-chip ${m.taskid === f.taskid ? "self" : ""}" data-open-task="${esc(m.taskid)}" title="${m.taskid === f.taskid ? "This task" : m.taskid === survivor ? "Survivor — open" : "Merged member — open"}">${esc(m.taskid)}${m.taskid === survivor ? ' <span class="role">survivor</span>' : ""}</button>`).join("") : "";
+  const head = member
+    ? `This task was <b>merged into</b> the survivor below; it cannot be re-run on its own.`
+    : `This task is the <b>survivor</b> of a merge of <b>${members.length}</b> tasks.`;
+  return `<div class="merge-rel">
+    <div class="merge-rel-title">Merge relationship · ${esc(f.merge_id)}</div>
+    <div>${head}</div>
+    <div class="merge-rel-row"><span class="merge-rel-label">Survivor</span>
+      ${survivor ? `<button class="merge-rel-chip ${survivor === f.taskid ? "self" : ""}" data-open-task="${esc(survivor)}">${esc(survivor)}</button>` : "-"}</div>
+    <div class="merge-rel-row"><span class="merge-rel-label">Members (${members.length})</span>${chips || '<span class="merge-reason">none recorded</span>'}</div>
+    <div class="merge-reason">Merge point ${esc(f.merge_point || "-")} · rule ${esc(f.merge_rule || "-")} · ${esc(f.merge_reason || "")}${member ? " · re-run the survivor instead." : ""}</div>
+  </div>`;
+}
+
+// Failure/timeout/cancel reason reported by the durable engine. When no
+// message was recorded (tracker-only flows), fall back to the first failed
+// downstream call so the operator still sees something actionable.
+function shortText(s, n) {
+  s = String(s || "").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+}
+function flowOutcomeInfo(f) {
+  if (!f) return null;
+  const wf = String(f.workflow_status || "").toLowerCase();
+  const status = String(f.status || "").toLowerCase();
+  const terminal = wf || (["failed", "cancelled", "timed_out", "in_doubt"].includes(status) ? status : "");
+  let title = "", tone = "bad", reason = String(f.error || "").trim();
+  if (terminal === "failed") title = "Failure reason";
+  else if (terminal === "timed_out") { title = "Timed out"; tone = "warn"; }
+  else if (terminal === "in_doubt") { title = "Needs attention (in doubt)"; tone = "warn"; }
+  else if (terminal === "cancelled") { title = "Cancelled"; tone = "info"; reason = reason || String(f.cancel_reason || "cancelled by request"); }
+  else return null;
+  if (!reason) {
+    const bad = (f.steps || []).slice().reverse().find(st => st && (st.state === "error" || (st.status && String(st.status)[0] !== "2" && st.response_at)));
+    if (bad) {
+      const code = bad.status ? "HTTP " + bad.status : "call failed";
+      const body = shortText(bad.response_body || "", 240);
+      reason = bad.tag + " → " + code + (body ? ": " + body : "");
+    }
+  }
+  if (!reason && terminal === "failed") reason = "workflow engine reported failed without a message";
+  if (!reason && terminal === "timed_out") reason = "workflow timeout exceeded";
+  return { title, tone, reason };
+}
+function renderOutcomeInfo(f) {
+  const info = flowOutcomeInfo(f);
+  if (!info) return "";
+  return `<div class="outcome-rel ${info.tone}">
+    <div class="outcome-rel-title">${esc(info.title)}</div>
+    <div class="outcome-rel-reason">${esc(info.reason || "no reason recorded")}</div>
+  </div>`;
+}
+
+function renderStopInfo(f) {
+  if (!f || !f.stop_tag && !f.stop_reason && !f.stop_service) return "";
+  const reason = String(f.stop_reason || "Stopped by early-stop policy");
+  return `<div class="stop-rel">
+    <div class="stop-rel-title">Termination</div>
+    <div>Stopped at <b>${esc(f.stop_service || "the service receiving " + (f.stop_tag || "the stop tag"))}</b>${f.stop_tag ? " on tag <b>" + esc(f.stop_tag) + "</b>" : ""}.</div>
+    <div class="stop-rel-reason">Reason: ${esc(reason)}</div>
+  </div>`;
+}
+
+// Automatic retry history. A retry is one re-issued /output/{tag} call, so
+// the count belongs to that call's edge in the diagram, not to a node. The
+// card explains which call was re-issued and why.
+function renderRetryInfo(f) {
+  if (!f || !f.retry_count) return "";
+  const max = f.retry_max || state.nodeModes.max_retries || 3;
+  return `<div class="retry-rel">
+    <div class="retry-rel-title">Automatic retry · ${f.retry_count}/${max} · ${esc(f.retry_of || "call")}</div>
+    <div>Flow-engine re-issued <b class="mono">${esc(f.retry_of || "the timed-out call")}</b> ${f.retry_count}/${max} times on behalf of the upstream node that should have emitted it; the count is shown on that edge in the flow diagram${f.retry_count >= max ? " · maximum reached" : ""}.</div>
+    <div class="retry-rel-reason">Reason: ${esc(f.retry_reason || "non-2xx downstream response")}</div>
+    ${f.retry_last_at ? `<div class="retry-rel-reason">Last attempt: ${esc(fmtFull(f.retry_last_at))}</div>` : ""}
+  </div>`;
+}
+
+function renderDetail() {
+  const f = state.detail;
+  const db = $("detailBody");
+  // Re-rendering the same task (e.g. during a re-run) must not reset the
+  // diagram's inner scroll or the window's scroll position.
+  const oldDiagram = db.querySelector(".flow-diagram");
+  const prevScroll = oldDiagram ? { x: oldDiagram.scrollLeft, y: oldDiagram.scrollTop } : null;
+  const detailPane = db.closest(".detail");
+  const detailScrollY = detailPane ? detailPane.scrollTop : 0;
+  const winScrollY = window.scrollY;
+  const sameTask = db.dataset.task === (f ? String(f.taskid) : "");
+  $("replayBar").hidden = !f || !replayEnabled();
+  if (!f) {
+    db.dataset.task = "";
+    db.innerHTML = '<div class="empty">Select a task on the left to see how far it has progressed.</div>';
+    return;
+  }
+  $("detailHint").textContent = `${(f.steps || []).length} steps · ${(f.events || []).length} events`;
+  const startMs = startedMs(f) || Date.parse(f.started_at) || Date.now();
+  const endMs = f.ended_at ? Date.parse(f.ended_at) : (effectiveUpdatedMs(f) || Date.now());
+  const elapsed = Math.max(0, endMs - startMs);
+  db.innerHTML = `
+    <div class="detail-head"><span class="tid mono" title="Double-click to select the whole task ID, then copy with ⌘C / Ctrl+C">${esc(f.taskid)}</span>${badge(f.status)}
+      ${badge("Flow: " + taskFlowName(f), "ok")}
+      ${f.replay_of ? badge("Re-run of " + f.replay_of + " from " + (f.replay_from || "?"), "calling") : ""}
+      ${f.stale ? badge("stale","running") : ""}
+      ${f.cancel_reason ? badge("Cancelled: " + f.cancel_reason, "failed") : ""}
+      ${isTaskTerminal(f) ? "" : `<button class="tl-replay" id="cancelTaskBtn" title="Stop this task; no retry, resume or replay afterwards">Cancel task</button>`}
+      ${state.navStack.length ? `<button class="back-link" id="mergeBackBtn">← Back to ${esc(state.navStack[state.navStack.length - 1])}</button>` : ""}</div>
+    <div class="meta">
+      <div><span>Start Time</span><b class="mono">${fmtFull(startedMs(f) || f.started_at)}</b></div>
+      <div><span>Last Updated</span><b class="mono">${fmtFull(effectiveUpdatedMs(f) || f.updated_at)}</b></div>
+      <div><span>${f.ended_at ? "Total Duration" : "Elapsed"}</span><b>${(elapsed/1000).toFixed(1)} seconds</b></div>
+      <div><span>Flow Type</span><b>${esc(f.flow_type || taskFlowName(f))}</b></div>
+      <div><span>Current Progress</span><b>${(f.steps || []).length} steps · ${f.progress || 0}%</b></div>
+    </div>
+    ${renderStopInfo(f)}${renderOutcomeInfo(f)}${renderRetryInfo(f)}${renderMergeInfo(f)}${renderFlowDiagram(f)}${renderTimeline(f)}${renderEvents(f)}`;
+  db.dataset.task = String(f.taskid);
+  const fd = db.querySelector(".flow-diagram");
+  if (fd) {
+    if (sameTask && prevScroll) {
+      fd.scrollLeft = prevScroll.x;
+      fd.scrollTop = prevScroll.y;
+    }
+    bindFlowDiagramClicks(fd);
+  }
+  if (sameTask) {
+    if (detailPane) detailPane.scrollTop = detailScrollY;
+    window.scrollTo(0, winScrollY);
+  }
+}
+
+function renderDemo(options) {
+  const reset = !!(options && options.resetSelection);
+  const d = demoData();
+  state.flows = d.flows; state.stats = d.stats; state.pipeline = d.pipeline;
+  if (reset) { state.selected = null; state.detail = null; }
+  if (state.selected) state.detail = d.flows.find(f => f.taskid === state.selected) || null;
+  renderStats();
+  syncSelectionAfterQuery(reset);
+}
+
+function setOfflineUI() {
+  $("notice").hidden = false;
+  $("notice").innerHTML = "<b>Demo Data</b>: Backend not connected; showing built-in sample flows. After deployment, the flow-engine service hosts this page (<code>/</code>). " +
+    "Visit <a href=\"config.html\" style=\"color:#92400e\">Flow Configuration</a> to edit tag routes; add <code>?demo=1</code> to force the preview.";
+  $("connDot").className = "dot off";
+  $("connText").textContent = "Demo Data (Backend Not Connected)";
+  if (es) { es.close(); es = null; }
+}
+function setOnlineUI() {
+  $("notice").hidden = true;
+  $("connDot").className = "dot on";
+  $("connText").textContent = "Live Updates Connected";
+  connect();
+}
+
+async function loadCatalog() {
+  if (FORCE_DEMO) return;
+  try {
+    const r = await fetch("/api/v1/configs/catalog-k8s", { cache: "no-store" });
+    if (!r.ok) return;
+    const c = await r.json(), d = c.data || {};
+    const tags = {}, services = {};
+    (d.tags || []).forEach(t => { tags[t.id] = t.name; });
+    (d.services || []).forEach(s => { services[s.id] = s; });
+    const flows = Array.isArray(d._flows) && d._flows.length ? d._flows
+      : d._graph ? [{ id: "default", name: "Default Flow", graph: d._graph }] : [];
+    state.diagram = { tags, services, flows };
+    renderNodeOptions();
+  } catch (_) { /* keep the last known diagram, or use the fallback graph */ }
+  await loadNodeModes();
+}
+
+// Node modes decide which nodes flow-engine may retry automatically. Fetch
+// them on every refresh so a change in the registry takes effect without a
+// page reload.
+async function loadNodeModes() {
+  if (FORCE_DEMO) return;
+  try {
+    const r = await fetch("/api/v1/node-modes", { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    state.nodeModes = {
+      default: d.default || "auto", services: d.services || {}, timeouts: d.timeouts || {},
+      node_policies: d.node_policies || {}, tag_services: d.tag_services || {},
+      max_retries: d.max_retries || 3, timeout_seconds: d.timeout_seconds || 30,
+      interval_seconds: d.interval_seconds || 30,
+    };
+  } catch (_) { /* keep the last known policy */ }
+}
+
+let refreshing = false;
+async function refresh(options) {
+  const reset = !!(options && options.resetSelection);
+  if (reset) state.replayPinUntil = 0;
+  if (FORCE_DEMO) { state.offline = true; renderDemo({ resetSelection: reset }); return; }
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    await loadCatalog();
+    const r = await fetch("/api/v1/flows?limit=all&compact=1", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    state.flows = data.flows || [];
+    state.stats = data.stats || {};
+    state.pipeline = data.pipeline || [];
+      if (state.offline) { state.offline = false; setOnlineUI(); }
+    renderStats();
+    const selectedBySync = syncSelectionAfterQuery(reset);
+    // Background refreshes keep the open task; refresh its full detail in
+    // place. Explicit queries already selected a task via selectTask().
+    if (!selectedBySync && state.selected) {
+      const seq = ++selectSeq;
+      const d = await fetch("/api/v1/flows/" + encodeURIComponent(state.selected));
+      if (seq === selectSeq) { state.detail = d.ok ? await d.json() : null; renderDetail(); }
+    }
+  } catch (err) {
+    // Never replace a live task list with the 3 demo rows just because one
+    // refresh timed out under heavy load; keep the last known state and show
+    // the error until the next refresh succeeds.
+    if (state.flows.length && !state.offline) {
+      $("notice").hidden = false;
+      $("notice").innerHTML = "<b>Refresh failed</b>: " + esc(String(err && err.message || err)) +
+        ". Showing the last known tasks; retrying automatically.";
+      $("connDot").className = "dot off";
+      $("connText").textContent = "Refresh Failed (Showing Last Data)";
+      return;
+    }
+    if (!state.offline) { state.offline = true; setOfflineUI(); }
+    renderDemo({ resetSelection: reset });
+  } finally {
+    refreshing = false;
+  }
+}
+
+// Highlight the selected row in place; used when text inside the list is being
+// selected for copying and the rows must not be recreated.
+function markSelectedRow() {
+  $("taskList").querySelectorAll(".task").forEach(el =>
+    el.classList.toggle("sel", el.dataset.id === state.selected));
+}
+let selectSeq = 0;
+async function selectTask(id, opts) {
+  const seq = ++selectSeq;
+  state.replayPinUntil = 0;
+  state.selected = id;
+  // A deep link or a merge link can point to a task on another page; show the
+  // page that contains it so the selected row is always visible on the left.
+  const page = pageForTask(id, visibleFlows());
+  if (page) state.page = page;
+  // The summary row already has steps/events, so the diagram can switch
+  // immediately; the full detail response replaces it when it arrives.
+  state.detail = state.flows.find(f => f.taskid === id) || null;
+  if (opts && opts.keepList) markSelectedRow(); else renderList();
+  renderDetail();
+  if (FORCE_DEMO || state.offline) return;
+  try {
+    const r = await fetch("/api/v1/flows/" + encodeURIComponent(id));
+    if (seq !== selectSeq) return;
+    if (r.ok) { state.detail = await r.json(); renderDetail(); }
+  } catch (err) { console.error(err); }
+}
+
+// SSE events can arrive in bursts (a 1000-task launch emits thousands of
+// flow updates). Debounce and throttle to at most one list refresh per 5s,
+// and never overlap two refreshes, so flow-engine stays responsive while
+// tasks are streaming in.
+let pending, lastSseRefresh = 0;
+const SSE_REFRESH_MIN_MS = 5000;
+function scheduleRefresh() {
+  clearTimeout(pending);
+  const wait = Math.max(250, SSE_REFRESH_MIN_MS - (Date.now() - lastSseRefresh));
+  pending = setTimeout(() => {
+    if (refreshing) { scheduleRefresh(); return; }
+    lastSseRefresh = Date.now();
+    refresh();
+  }, wait);
+}
+
+$("refreshBtn").onclick = () => refresh({ resetSelection: true });
+$("pagePrev").onclick = () => goToPage(state.page - 1);
+$("pageNext").onclick = () => goToPage(state.page + 1);
+$("pageNums").onclick = ev => {
+  const btn = ev.target.closest && ev.target.closest("[data-page]");
+  if (btn) goToPage(Number(btn.dataset.page));
+};
+$("detailBody").addEventListener("click", ev => {
+  if (ev.target && ev.target.id === "mergeBackBtn") { navBack(); }
+  if (ev.target && ev.target.id === "cancelTaskBtn") {
+    const f = state.detail;
+    if (!f) return;
+    const reason = window.prompt("Cancel this task? Enter a reason (optional):", "Cancelled by operator");
+    if (reason === null) return;
+    cancelTask(f.taskid, reason);
+  }
+});
+// The large task ID in the detail header is copyable too.
+$("detailBody").addEventListener("dblclick", ev => {
+  const el = ev.target.closest && ev.target.closest(".detail-head .tid");
+  if (el) selectTaskIdText(el);
+});
+// Event delegation: the diagram and Call Details are re-rendered on every
+// refresh, so their replay buttons must not carry per-element handlers.
+$("detailBody").addEventListener("click", ev => {
+  const link = ev.target.closest && ev.target.closest("[data-open-task]");
+  if (link && link.dataset.openTask) { navTo(link.dataset.openTask); return; }
+  const stepBtn = ev.target.closest && ev.target.closest("[data-replay-span]");
+  if (stepBtn) { replayFromStep(stepBtn.dataset.replaySpan); }
+});
+$("searchInput").oninput = e => { state.query = e.target.value; applyFilters(); };
+$("typeFilter").onchange = e => { state.flowType = e.target.value; applyFilters(); };
+$("timeFilter").onchange = e => {
+  state.timeRange = e.target.value;
+  $("customTime").hidden = state.timeRange !== "custom";
+  applyFilters();
+};
+$("timeFrom").onchange = e => { state.timeFrom = e.target.value; applyFilters(); };
+$("timeTo").onchange = e => { state.timeTo = e.target.value; applyFilters(); };
+$("sortOrder").onchange = e => { state.sort = e.target.value; applyFilters(); };
+$("nodeFilter").onchange = e => { state.node = e.target.value; applyFilters(); };
+$("runFilter").onchange = e => { state.runFilter = e.target.value; applyFilters(); };
+document.querySelectorAll(".chip").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll(".chip").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  state.filter = btn.dataset.filter;
+  applyFilters();
+});
+$("manualBadge").onclick = ev => {
+  ev.preventDefault();
+  const btn = document.querySelector('.chip[data-filter="manual"]');
+  if (btn) btn.click();
+  document.querySelector(".panel").scrollIntoView({ behavior: "smooth", block: "start" });
+};
+$("awaitingBadge").onclick = ev => {
+  ev.preventDefault();
+  const btn = document.querySelector('.chip[data-filter="awaiting"]');
+  if (btn) btn.click();
+  document.querySelector(".panel").scrollIntoView({ behavior: "smooth", block: "start" });
+};
+$("autoRefresh").onchange = e => {
+  state.paused = !e.target.checked;
+  if (FORCE_DEMO || state.offline) return;
+  $("connText").textContent = state.paused ? "Live Updates Paused" : "Live Updates Connected";
+  $("connDot").className = "dot " + (state.paused ? "" : "on");
+};
+
+let es;
+function connect() {
+  if (FORCE_DEMO || state.offline || (es && es.readyState !== 2)) return;
+  es = new window.SigilFlowAuth.EventStream("/api/v1/stream");
+  es.onopen = () => {
+    if (state.paused) return;
+    $("connDot").className = "dot on";
+    $("connText").textContent = "Live Updates Connected";
+  };
+  es.onerror = () => {
+    if (state.offline) return;
+    $("connDot").className = "dot off"; $("connText").textContent = "Reconnecting…";
+  };
+  es.addEventListener("flow", () => { if (!state.paused) scheduleRefresh(); });
+}
+setInterval(() => { if (!state.paused) refresh(); }, 20000);
+(async function boot() {
+  await refresh({ resetSelection: true });
+  if (DEEP_TASK && state.flows.some(f => f.taskid === DEEP_TASK)) {
+    state.query = ""; state.filter = "all"; state.flowType = "";
+    state.timeRange = ""; state.timeFrom = ""; state.timeTo = ""; state.sort = "newest";
+    state.node = ""; state.runFilter = "";
+    $("searchInput").value = ""; $("typeFilter").value = "";
+    $("timeFilter").value = ""; $("timeFrom").value = ""; $("timeTo").value = "";
+    $("sortOrder").value = "newest"; $("customTime").hidden = true;
+    $("nodeFilter").value = ""; $("runFilter").value = "";
+    renderList();
+    await selectTask(DEEP_TASK);
+  }
+  if (FORCE_DEMO) setOfflineUI();
+  else if (!state.offline) { $("notice").hidden = true; connect(); }
+})();
+</script>
+</body>
+</html>

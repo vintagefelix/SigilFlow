@@ -1,0 +1,106 @@
+<!doctype html>
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- This page is served at /service/{id}, one level below the other pages.
+     Resolve shared assets and nav links from the site root. -->
+<base href="/">
+<link rel="stylesheet" href="common.css">
+<script src="common.js"></script>
+<title>Service Page · SigilFlow</title>
+<style>
+  :root { --bg:#f4f6fa; --panel:#fff; --text:#1f2937; --muted:#6b7280;
+    --border:#e5e7eb; --soft:#f9fafb; --primary:#2563eb; --shadow:0 1px 2px rgba(16,24,40,.04),0 4px 14px rgba(16,24,40,.04); }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  .head { background:var(--panel); border:1px solid var(--border); border-radius:13px;
+    box-shadow:var(--shadow); padding:14px 18px; margin-bottom:16px; display:flex; align-items:center; gap:14px; }
+  .head h2 { margin:0; font-size:16px; }
+  .head .sub { color:var(--muted); font-size:12px; margin-top:3px; }
+  .spacer { margin-left:auto; }
+  .pill { font-size:10.5px; font-weight:800; padding:3px 9px; border-radius:20px; letter-spacing:.5px; }
+  .pill.auto { color:#047857; background:#d1fae5; border:1px solid #6ee7b7; }
+  .pill.manual { color:#92400e; background:#fef3c7; border:1px solid #fcd34d; }
+  .pill.notify { color:#475569; background:#eef2f7; border:1px solid #cbd5e1; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--border); background:var(--panel);
+    color:var(--text); border-radius:8px; padding:7px 12px; }
+  button:hover { border-color:#c7d2fe; color:var(--primary); }
+  .frame-card { background:var(--panel); border:1px solid var(--border); border-radius:13px;
+    box-shadow:var(--shadow); overflow:hidden; }
+  .frame-head { padding:10px 14px; border-bottom:1px solid var(--border); background:var(--soft);
+    color:var(--muted); font-size:12px; display:flex; align-items:center; gap:10px; }
+  iframe { display:block; width:100%; height:calc(100vh - 250px); min-height:520px; border:0; background:#fff; }
+  .err { color:#b91c1c; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">SF</div>
+    <div class="brand">
+      <h1>Service Console · SigilFlow</h1>
+      <p>Opened from a node in the flow diagram</p>
+    </div>
+    <nav class="nav"><a href="index.html">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html">Test Launch</a><a href="ops.html">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html">Flow Configuration</a><a href="resume.html">Resume Control</a></div></div></nav>
+    <div class="top-actions"><button id="backBtn">← Back to Tracking</button></div>
+  </header>
+
+  <section class="head">
+    <div>
+      <h2 id="svcName">Loading service…</h2>
+      <div class="sub mono" id="svcAddr">—</div>
+    </div>
+    <span class="pill" id="svcMode">—</span>
+    <span class="spacer"></span>
+    <button id="openBtn" title="Open the proxied service page in a new tab">Open page ↗</button>
+  </section>
+
+  <section class="frame-card">
+    <div class="frame-head">Service page · AUTO services show an empty default page; MANUAL services show pending human work.</div>
+    <iframe id="svcFrame" title="Service page"></iframe>
+  </section>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+  ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+function serviceIdFromPath() {
+  const m = location.pathname.match(/\/service(?:\.html)?\/([^/]+)\/?$/);
+  return m ? decodeURIComponent(m[1]) : new URLSearchParams(location.search).get("id") || "";
+}
+
+async function load() {
+  const id = serviceIdFromPath();
+  if (!id) { $("svcName").textContent = "No service selected"; return; }
+  try {
+    const d = await (await fetch("/api/v1/services", { cache:"no-store" })).json();
+    const svc = (d.services || []).find(x => x.id === id || x.address.split(".")[0] === id);
+    if (!svc) throw new Error("service not registered: " + id);
+    document.title = svc.name + " · SigilFlow";
+    $("svcName").textContent = svc.name;
+    $("svcAddr").textContent = svc.address + ":" + svc.port;
+    $("svcMode").textContent = svc.mode.toUpperCase();
+    $("svcMode").className = "pill " + (svc.mode === "manual" ? "manual" : "auto");
+    $("svcFrame").src = svc.page_url;
+    $("openBtn").onclick = () => window.open(svc.page_url, "_blank");
+  } catch (e) {
+    $("svcName").textContent = "Service unavailable";
+    $("svcAddr").textContent = e.message;
+    $("svcAddr").className = "err";
+  }
+}
+
+$("backBtn").onclick = () => { location.href = "index.html"; };
+load();
+</script>
+</body>
+</html>

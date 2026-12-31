@@ -1,0 +1,133 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+# Business tracing service: consumes MQ events and provides a flow-tracing UI.
+# This is the only component that needs centralized deployment, because it aggregates events across Pods.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flow-engine
+  labels:
+    app: flow-engine
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flow-engine
+  template:
+    metadata:
+      labels:
+        app: flow-engine
+    spec:
+      containers:
+        - name: flow-engine
+          image: sigilflow:1.4.8
+          imagePullPolicy: IfNotPresent
+          command: ["/flow-engine"]
+          args:
+            - -http=0.0.0.0:18090
+            - -brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
+            - -topic=flow-trace-events
+            - -group=flow-engine
+            - -offset=last
+            - -pipeline=info,infoInfo,fusion-suggestion,decision,fusion-info;reserve-stock,charge-payment,redeem-coupon,confirm-order;trigger-compensation,restore-coupon,refund-payment,release-stock,compensate-order;timer-request,timer-fired
+            - -complete-tags=timer-cancelled
+            - -await-tags=fusion-suggestion,timer-request
+            - -failure-tags=
+            - -state=/data/flow-engine-state.json
+            - -stale-after=10m
+            - -max-flows=1500
+            - -terminal-ttl=2h
+            - -config-center-url=http://nacos.default.svc.cluster.local:8848/nacos
+            - -replay-output-url=http://flow-replay-gateway.default.svc.cluster.local:10000
+            - -replay-ingest-url=http://flow-replay-gateway.default.svc.cluster.local:8080/ingest
+            - -pg-dsn=postgres://sigilflow:sigilflow@postgres.default.svc.cluster.local:5432/sigilflow?sslmode=disable
+            # History retention: closed workflows older than 7 days are pruned; a
+            # running history over 2000 events is snapshotted and continued-as-new.
+            - -history-retention=168h
+            - -max-history-events=2000
+          env:
+            - name: CONFIG_CENTER_BACKEND
+              value: nacos
+            - name: NACOS_GROUP
+              value: DEFAULT_GROUP
+          ports:
+            - name: http
+              containerPort: 18090
+          # /readyz checks PG, Kafka and Nacos and fails while draining, so the
+          # Pod is removed from Service endpoints on dependency loss or SIGTERM.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # /livez only checks process responsiveness: a transient dependency
+          # outage must not restart the Pod and abort in-flight workflows.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 2000m
+              memory: 1Gi
+          volumeMounts:
+            - name: state
+              mountPath: /data
+      # Allow the engine to drain in-flight workflows before SIGKILL.
+      terminationGracePeriodSeconds: 45
+      volumes:
+        # In production this can be replaced with a PVC so historical flow views survive restarts.
+        - name: state
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flow-engine
+  labels:
+    app: flow-engine
+spec:
+  # Fixed NodePort: management UI/API is reachable at
+  # http://localhost:30190 without a per-session kubectl port-forward.
+  type: NodePort
+  selector:
+    app: flow-engine
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30190
+---
+# Manual replay gateway. The flow-engine re-issues recorded calls through the
+# listen-service Pod's flow-agent /output proxy so the re-run is traced like a
+# real execution. All Pod flow-agents watch the same routes-k8s dataId, so any
+# Pod's proxy can route any tag; this Service exposes the proxy port (10000)
+# and the /ingest app port (8080).
+apiVersion: v1
+kind: Service
+metadata:
+  name: flow-replay-gateway
+  labels:
+    app: flow-replay-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: listen-service
+  ports:
+    - name: flow-output
+      port: 10000
+      targetPort: 10000
+    - name: ingest
+      port: 8080
+      targetPort: 8080

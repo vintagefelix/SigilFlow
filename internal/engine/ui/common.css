@@ -1,0 +1,255 @@
+/* Author: Felix Wu */
+/* Copyright 2026 Felix Wu */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Shared chrome for the eight management pages. Every page loads this file
+   first, so the top navigation bar has exactly the same size and position
+   on Task Tracking, Visual Orchestration, Registry, Test Launch, and the
+   Advanced dropdown (Flow Configuration, Resume Control).
+   Page stylesheets must not redefine .topbar, .logo, .brand, .nav,
+   .nav a or .top-actions. Colors are literal here on purpose: each page
+   has its own :root palette, and using those variables would make the bar
+   look different from one page to the next. */
+
+/* Reserve the scrollbar gutter on every page. Without this the centred
+   .app container shifts sideways when a page grows tall enough to scroll. */
+html { scrollbar-gutter: stable; }
+
+.app {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 0 24px 36px;
+  box-sizing: border-box;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 64px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0;
+  flex-wrap: nowrap;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+  margin-bottom: 20px;
+}
+
+.logo {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #2563eb, #7c3aed);
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 16px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .04);
+}
+
+/* A fixed-width brand block is the main fix: the page title and subtitle
+   used to be auto-width, so the long Visual Orchestration subtitle pushed
+   the nav dozens of pixels to the right compared with Registry. */
+.brand {
+  width: 150px;
+  flex: none;
+  min-width: 0;
+}
+.brand h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -.2px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand p {
+  margin: 2px 0 0;
+  color: #6b7280;
+  font-size: 11px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Fixed widths per link keep the bar the same size on every page and stop
+   the bold active link from reflowing its neighbours. Direct children only:
+   the Advanced dropdown links use their own layout. */
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #e9edf5;
+}
+.nav > a, .nav-more-btn {
+  display: block;
+  box-sizing: border-box;
+  padding: 6px 0;
+  border-radius: 7px;
+  color: #6b7280;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.nav > a:nth-child(1) { width: 106px; }
+.nav > a:nth-child(2) { width: 140px; }
+.nav > a:nth-child(3) { width: 86px; }
+.nav > a:nth-child(4) { width: 98px; }
+.nav > a:nth-child(5) { width: 92px; }
+.nav > a:hover, .nav-more-btn:hover { color: #2563eb; }
+.nav > a.on, .nav-more-btn.on, .nav-more.open .nav-more-btn {
+  background: #ffffff;
+  color: #2563eb;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .04);
+}
+
+/* Advanced dropdown: Flow Configuration / Resume Control. */
+.nav-more { position: relative; width: 86px; }
+.nav-more-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.nav-more:has(.nav-menu a.on) .nav-more-btn { color: #2563eb; font-weight: 600; }
+.nav-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 190px;
+  padding: 6px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, .12);
+}
+.nav-more.open .nav-menu { display: block; }
+.nav-menu a {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 7px;
+  color: #374151;
+  font-size: 12.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.nav-menu a:hover { background: #f3f4f6; color: #2563eb; }
+.nav-menu a.on { background: #eff6ff; color: #2563eb; font-weight: 600; }
+
+.top-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+/* Optional API credentials popover injected by common.js. */
+.sf-auth { position: relative; display: inline-flex; align-items: center; flex: none; }
+.sf-auth-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #d1d5db;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sf-auth-btn:hover { color: #2563eb; border-color: #93c5fd; }
+.sf-auth-btn.on { color: #2563eb; border-color: #93c5fd; background: #eff6ff; }
+.sf-auth-btn.warn { color: #b91c1c; border-color: #fca5a5; background: #fef2f2; }
+.sf-auth-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  width: 252px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 10px 30px rgba(16, 24, 40, .12);
+}
+.sf-auth.open .sf-auth-pop { display: block; }
+.sf-auth-pop label { display: block; margin: 0 0 4px; font-size: 11px; font-weight: 600; color: #4b5563; }
+.sf-auth-pop input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 10px;
+  padding: 6px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: #111827;
+}
+.sf-auth-actions { display: flex; gap: 6px; }
+.sf-auth-actions button {
+  flex: 1;
+  height: 28px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #374151;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sf-auth-actions .sf-save { border-color: #2563eb; background: #2563eb; color: #ffffff; }
+.sf-auth-note { margin-top: 8px; font-size: 10.5px; line-height: 1.4; color: #6b7280; }
+
+@media (max-width: 1400px) {
+  .topbar { gap: 10px; }
+  .brand { width: 124px; }
+  .nav > a, .nav-more-btn { font-size: 12px; }
+  .nav > a:nth-child(1) { width: 92px; }
+  .nav > a:nth-child(2) { width: 124px; }
+  .nav > a:nth-child(3) { width: 74px; }
+  .nav > a:nth-child(4) { width: 86px; }
+  .nav > a:nth-child(5) { width: 82px; }
+  .nav-more { width: 78px; }
+  .topbar .conn, .topbar .ver, .topbar .status { display: none; }
+}
+@media (max-width: 1180px) {
+  .brand { width: 56px; }
+  .nav { gap: 3px; }
+  .nav > a, .nav-more-btn { font-size: 11.5px; }
+  .nav > a:nth-child(1) { width: 80px; }
+  .nav > a:nth-child(2) { width: 124px; }
+  .nav > a:nth-child(3) { width: 62px; }
+  .nav > a:nth-child(4) { width: 74px; }
+  .nav > a:nth-child(5) { width: 74px; }
+  .nav-more { width: 68px; }
+  .topbar .toggle { display: none; }
+}
+@media (max-width: 900px) {
+  .brand { display: none; }
+}

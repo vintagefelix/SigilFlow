@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: configcenter-seed
+data:
+  seed.json: |
+    {"listen":{"source":"configcenter"},"info":{"mode":"fast"},"info-assessment":{"strategy":"manual-confirmation"},"node-modes":{"default":"auto","services":{"info-assessment-service":"manual"},"max_retries":3,"timeout_seconds":30,"interval_seconds":30},"fusion":{"strategy":"candidate-decision-fusion"},"branch":{"role":"distribution"},"routes-k8s":[{"tag":"info","targets":[{"service":"info-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/processInfo"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"infoInfo","targets":[{"service":"fusion-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/processInfo"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"fusion-suggestion","targets":[{"service":"info-assessment-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/assessSuggestion"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"decision","targets":[{"service":"fusion-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/fuseDecision"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"fusion-info","targets":[{"service":"info-assessment-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/publishInfo","match":[{"source":"header","name":"x-fanout","op":"eq","value":"assessment"}]},{"service":"branch-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/distributeInfo","match":[{"source":"header","name":"x-fanout","op":"eq","value":"distribution"}]}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"terminated","targets":[{"service":"review-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/terminated"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"reserve-stock","targets":[{"service":"info-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/branch"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"charge-payment","targets":[{"service":"algorithm-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/branch"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"redeem-coupon","targets":[{"service":"branch-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/branch"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"restore-coupon","targets":[{"service":"branch-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/undo"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"refund-payment","targets":[{"service":"algorithm-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/undo"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"release-stock","targets":[{"service":"info-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/saga/undo"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"confirm-order","targets":[{"service":"listen-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/sagaCommit"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"compensate-order","targets":[{"service":"listen-service.default.svc.cluster.local","port":8080,"weight":100,"rewrite":"/sagaRolledBack"}],"timeout_ms":15000,"retries":0,"enabled":true},{"tag":"trigger-compensation","targets":[{"service":"flow-engine.default.svc.cluster.local","port":80,"weight":100,"rewrite":"/api/v1/saga/compensate"}],"timeout_ms":15000,"retries":0,"enabled":true}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: configcenter
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: configcenter }
+  template:
+    metadata:
+      labels: { app: configcenter }
+    spec:
+      containers:
+      - name: configcenter
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/configserver"]
+        args: ["-addr=:18070", "-seed=/etc/configcenter/seed.json", "-state=/var/lib/configcenter/state.json", "-wait=30s"]
+        ports:
+        - containerPort: 18070
+        volumeMounts:
+        - name: seed
+          mountPath: /etc/configcenter
+          readOnly: true
+        - name: state
+          mountPath: /var/lib/configcenter
+      volumes:
+      - name: seed
+        configMap: { name: configcenter-seed }
+      - name: state
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: configcenter
+spec:
+  selector: { app: configcenter }
+  ports: [{ port: 18070, targetPort: 18070 }]

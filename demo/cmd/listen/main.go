@@ -1,0 +1,40 @@
+// Author: Felix Wu
+// Copyright 2026 Felix Wu
+// SPDX-License-Identifier: Apache-2.0
+// listen is the listener demo business service: POST /ingest creates the flow entry point and emits the first tag.
+package main
+
+import (
+	"flag"
+	"log"
+	"time"
+
+	"github.com/vintagefelix/sigilflow/demo/internal/demosvc"
+)
+
+func main() {
+	addr := flag.String("addr", ":8080", "HTTP listen address")
+	proxy := flag.String("proxy", "http://127.0.0.1:10000", "base URL of the pod-local /output proxy endpoint")
+	name := flag.String("name", "", "display name in logs")
+	configURL := flag.String("config-url", "", "config center base URL (falls back to CONFIG_CENTER_URL)")
+	configKey := flag.String("config-key", "listen", "config key in the config center")
+	configCache := flag.String("config-cache", "", "local directory for cached config")
+	clientTimeout := flag.Duration("client-timeout", 5*time.Second, "HTTP timeout for emitting tags to pod-local proxy")
+	flag.Parse()
+
+	svc, err := demosvc.NewListen(demosvc.Config{
+		Addr:           *addr,
+		ProxyEndpoint:  *proxy,
+		Name:           *name,
+		ConfigURL:      *configURL,
+		ConfigKey:      *configKey,
+		ConfigCacheDir: *configCache,
+		ClientTimeout:  *clientTimeout,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := svc.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

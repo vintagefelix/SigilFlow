@@ -1,0 +1,74 @@
+# Author: Felix Wu
+# Copyright 2026 Felix Wu
+# SPDX-License-Identifier: Apache-2.0
+# Optional L4 egress guard on Linux nodes (kernel >= 5.10, cgroup v2, BPF).
+# This DaemonSet is NOT required for the /output/{tag} data plane: the Go
+# flow-agent proxy in every business Pod provides routing, capture, redaction
+# and reporting on Linux and macOS (Docker Desktop's Linux VM) alike.
+# Deploy only after confirming the node kernel and cgroup version:
+#   kubectl apply -f demo/k8s/flow-bpf.yaml
+# Default mode is observe (-enforce=false); set -enforce=true to reject
+# outbound TCP connections to destinations not in -allow-ports.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: flow-bpf
+  labels:
+    app: flow-bpf
+spec:
+  selector:
+    matchLabels:
+      app: flow-bpf
+  template:
+    metadata:
+      labels:
+        app: flow-bpf
+    spec:
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+      - operator: Exists
+      containers:
+      - name: flow-bpf
+        image: sigilflow:1.4.8
+        imagePullPolicy: IfNotPresent
+        command: ["/flow-bpf"]
+        args:
+        - -health=:18082
+        - -enforce=false
+        - -allow-ports=53,80,443,5432,8080,8848,9092,10000,18081,18090,30190
+        securityContext:
+          privileged: true
+          capabilities:
+            add: ["CAP_BPF", "CAP_SYS_ADMIN"]
+        ports:
+        - name: health
+          containerPort: 18082
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          initialDelaySeconds: 2
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        volumeMounts:
+        - name: cgroup
+          mountPath: /sys/fs/cgroup
+          readOnly: true
+        - name: bpffs
+          mountPath: /sys/fs/bpf
+      volumes:
+      - name: cgroup
+        hostPath:
+          path: /sys/fs/cgroup
+          type: Directory
+      - name: bpffs
+        hostPath:
+          path: /sys/fs/bpf
+          type: Directory

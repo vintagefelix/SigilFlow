@@ -1,0 +1,438 @@
+<!-- Author: Felix Wu -->
+<!-- Copyright 2026 Felix Wu -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SigilFlow Operations</title>
+<base href="/">
+<link rel="stylesheet" href="common.css">
+<style>
+:root { --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --bg:#f8fafc; --card:#fff; --blue:#2563eb; --red:#dc2626; --green:#059669; --amber:#d97706; }
+* { box-sizing:border-box; }
+body { margin:0; font:13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+.intro { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin-bottom:16px; }
+.intro h2 { margin:0 0 6px; font-size:17px; }
+.intro p { margin:0; color:var(--muted); }
+.intro code { background:#eef2ff; color:#3730a3; padding:1px 5px; border-radius:4px; }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:16px; }
+.stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.stat .n { font-size:22px; font-weight:600; letter-spacing:-.4px; }
+.stat .l { color:var(--muted); font-size:11px; margin-top:2px; }
+.stat.warn .n { color:var(--red); }
+.stat.ok .n { color:var(--green); }
+section.panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin-bottom:16px; }
+section.panel h3 { margin:0 0 4px; font-size:15px; }
+section.panel > p { margin:0 0 12px; color:var(--muted); font-size:12px; }
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+input, select, button { font:inherit; border:1px solid #d1d5db; border-radius:7px; padding:6px 10px; background:#fff; color:var(--ink); }
+button { cursor:pointer; background:#f3f4f6; }
+button:hover { background:#e5e7eb; }
+button.primary { background:var(--blue); border-color:var(--blue); color:#fff; }
+button.primary:hover { background:#1d4ed8; }
+button.danger { background:#fef2f2; border-color:#fecaca; color:var(--red); }
+button.danger:hover { background:#fee2e2; }
+button.small { padding:3px 8px; font-size:12px; }
+table { width:100%; border-collapse:collapse; font-size:12px; }
+th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:600; background:#f9fafb; white-space:nowrap; }
+td code, td .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; word-break:break-all; }
+.badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; font-weight:600; }
+.badge.completed { background:#d1fae5; color:#065f46; }
+.badge.dead_letter, .badge.failed { background:#fee2e2; color:#991b1b; }
+.badge.pending, .badge.running { background:#dbeafe; color:#1e40af; }
+.badge.claimed { background:#fef3c7; color:#92400e; }
+.badge.paused { background:#ede9fe; color:#5b21b6; }
+.badge.cancelled { background:#f3f4f6; color:#374151; }
+.badge.sla_ok, .badge.compliant { background:#d1fae5; color:#065f46; }
+.badge.sla_bad { background:#fee2e2; color:#991b1b; }
+.badge.sla_none { background:#f3f4f6; color:#6b7280; }
+.row label { color:var(--muted); font-size:12px; }
+.row input[type=number] { width:110px; }
+.section-title { font-size:12px; font-weight:600; color:var(--muted); margin:12px 0 6px; }
+.scroll { max-height:360px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.empty { padding:18px; color:var(--muted); text-align:center; }
+#msg { min-height:20px; color:var(--blue); font-size:12px; margin-bottom:8px; }
+#msg.err { color:var(--red); }
+.top-actions input { width:130px; padding:4px 7px; font-size:12px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo">S</div>
+    <div class="brand">
+      <h1>SigilFlow</h1>
+      <p>Reliability operations</p>
+    </div>
+    <nav class="nav"><a href="index.html">Task Tracking</a><a href="design.html">Visual Orchestration</a><a href="registry.html">Registry</a><a href="launch.html">Test Launch</a><a href="ops.html" class="on">Operations</a><div class="nav-more"><button type="button" class="nav-more-btn" aria-haspopup="true" aria-expanded="false">Advanced ▾</button><div class="nav-menu"><a href="config.html">Flow Configuration</a><a href="resume.html">Resume Control</a></div></div></nav>
+    <div class="top-actions">
+      <span class="conn"><i class="dot" id="connDot"></i><span id="connText">Connecting…</span></span>
+      <input id="tenantInput" placeholder="Tenant (optional)" title="X-SigilFlow-Tenant">
+      <button id="refreshBtn">Refresh</button>
+    </div>
+  </header>
+
+  <div class="intro">
+    <h2>Durable engine operations</h2>
+    <p>Inspect the decision inbox and dead-letter queue, redrive failed decisions, pause or resume executions,
+      reset authoritative history to a chosen event, and watch latency/queue gauges. Every control action is
+      recorded in <code>workflow_audit</code>. Dead-letter redrive is the recovery path after the ack barrier
+      has committed a Kafka offset: Kafka will not replay it, so the decision must be re-queued here.</p>
+  </div>
+
+  <div id="msg"></div>
+  <div class="stats" id="stats"></div>
+
+  <section class="panel">
+    <h3>Flow SLA &amp; timeliness</h3>
+    <p>End-to-end latency (<code>started_at → closed_at</code>) from authoritative executions. Targets are stored in config center <code>sla-targets</code>; a flow complies when its selected percentile is within the target.</p>
+    <div class="row">
+      <select id="slaWindow"><option value="1h">Last 1h</option><option value="24h" selected>Last 24h</option><option value="7d">Last 7d</option></select>
+      <label>Default target (ms)</label><input id="slaDefaultTarget" type="number" min="1" value="5000">
+      <label>Percentile</label><select id="slaPercentile"><option value="0.95" selected>p95</option><option value="0.99">p99</option><option value="0.5">p50</option></select>
+      <button id="slaSaveBtn" class="primary">Save targets</button>
+      <button id="slaLoadBtn">Reload</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Flow</th><th>Total</th><th>Completed / Failed</th><th>p50</th><th>p95</th><th>p99</th><th>Target (ms)</th><th>Attained</th><th>SLA</th></tr></thead>
+      <tbody id="slaBody"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
+    </table></div>
+    <div class="section-title">Slowest executions</div>
+    <div class="scroll" style="max-height:220px"><table>
+      <thead><tr><th>Workflow</th><th>Flow</th><th>Duration</th><th>Status</th><th>Started</th><th>Closed</th></tr></thead>
+      <tbody id="slowBody"><tr><td colspan="6" class="empty">No closed executions yet</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <h3>Release governance</h3>
+    <p>Every <code>routes-k8s</code> deploy is snapshotted together with its <code>catalog-k8s</code> pair. Preview diff, shadow-validate, canary the changed route targets, promote or roll back without touching business services.</p>
+    <div class="row">
+      <label>From</label><select id="relFrom" style="width:130px"><option value="current">current</option></select>
+      <label>To</label><select id="relTo" style="width:130px"><option value="current">current</option></select>
+      <button id="relDiffBtn" class="primary">Diff</button>
+      <button id="relValidateBtn">Shadow validate</button>
+      <button id="relReloadBtn">Reload</button>
+    </div>
+    <pre id="relDiffOut" style="margin:0 0 12px;white-space:pre-wrap;font-size:11px;color:var(--muted)"></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Revision</th><th>Catalog v</th><th>Graph v</th><th>Flows</th><th>Note</th><th>Created</th><th>Actions</th></tr></thead>
+      <tbody id="relBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <h3>Decision inbox</h3>
+    <p>One row per inbound Kafka hop. 25 failed attempts move a decision to <code>dead_letter</code>; redrive resets its attempt budget.</p>
+    <div class="row">
+      <select id="decStatus">
+        <option value="dead_letter">dead_letter</option>
+        <option value="pending">pending</option>
+        <option value="claimed">claimed</option>
+        <option value="completed">completed</option>
+        <option value="">all statuses</option>
+      </select>
+      <input id="decWorkflow" placeholder="Filter by workflow id" style="width:240px">
+      <button id="decLoadBtn" class="primary">Load decisions</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Decision</th><th>Workflow</th><th>Status</th><th>Attempts</th><th>Last error</th><th>Created</th><th>Action</th></tr></thead>
+      <tbody id="decBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <h3>Workflow control</h3>
+    <p>Pause parks decisions/dispatches/waits without cancelling durable state. Reset truncates history after a chosen event and replays that decision.</p>
+    <div class="row">
+      <input id="wfId" placeholder="Workflow id" style="width:260px">
+      <button id="wfLoadBtn" class="primary">Load history</button>
+      <button id="wfPauseBtn">Pause</button>
+      <button id="wfResumeBtn">Resume</button>
+      <button id="wfCancelBtn" class="danger">Cancel</button>
+    </div>
+    <div class="row">
+      <select id="wfEvent" style="min-width:360px"><option value="">Select an event to reset to…</option></select>
+      <button id="wfResetBtn" class="danger">Reset to event</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr><th>Seq</th><th>Event id</th><th>Type</th><th>Tag</th><th>Occurred</th></tr></thead>
+      <tbody id="histBody"><tr><td colspan="5" class="empty">Enter a workflow id and load its history.</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <h3>Launch idempotency check</h3>
+    <p>Send the same <code>request_id</code> twice: the second call returns <code>deduplicated: true</code> with the original task ids.</p>
+    <div class="row">
+      <input id="reqId" placeholder="request_id" style="width:200px">
+      <select id="reqFlow"><option value="timer">timer</option><option value="batch">batch</option><option value="saga">saga</option><option value="resilience">resilience</option><option value="info">info</option></select>
+      <input id="reqCount" type="number" value="1" min="1" max="20" style="width:80px">
+      <button id="reqSendBtn" class="primary">Send twice</button>
+    </div>
+    <pre id="reqOut" style="margin:0;white-space:pre-wrap;font-size:11px;color:var(--muted)"></pre>
+  </section>
+
+  <section class="panel">
+    <h3>Audit log</h3>
+    <p>Mutable operator actions recorded in <code>workflow_audit</code>.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>ID</th><th>Action</th><th>Workflow</th><th>Tenant</th><th>Actor</th><th>Detail</th><th>Created</th></tr></thead>
+      <tbody id="auditBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+    </table></div>
+  </section>
+</div>
+<script src="common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const badge = s => `<span class="badge ${esc(s)}">${esc(s)}</span>`;
+function msg(text, err) { const el = $('msg'); el.textContent = text || ''; el.className = err ? 'err' : ''; }
+function headers() { const h = {}; const t = $('tenantInput').value.trim(); if (t) h['X-SigilFlow-Tenant'] = t; return h; }
+async function api(path, opt) {
+  const o = Object.assign({headers: headers()}, opt || {});
+  const r = await fetch(path, o);
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = {raw: text}; }
+  if (!r.ok) throw new Error(data.error || (r.status + ' ' + text.slice(0, 200)));
+  return data;
+}
+function stat(n, label, cls) { return `<div class="stat ${cls||''}"><div class="n">${esc(n)}</div><div class="l">${esc(label)}</div></div>`; }
+async function loadMetrics() {
+  const d = await api('/api/v1/ops/metrics');
+  const s = d.executions_by_status || {};
+  const l = d.latency || {};
+  $('stats').innerHTML = [
+    stat(s.running || 0, 'Running', 'ok'),
+    stat(s.completed || 0, 'Completed'),
+    stat(s.failed || 0, 'Failed', 'warn'),
+    stat(s.cancelled || 0, 'Cancelled'),
+    stat(d.decisions_pending || 0, 'Decisions pending'),
+    stat(d.decisions_dead || 0, 'Dead letters', (d.decisions_dead||0) > 0 ? 'warn' : 'ok'),
+    stat(d.dispatches_pending || 0, 'Dispatches pending'),
+    stat(d.activities_pending || 0, 'Activities pending'),
+    stat((l.decision_p95_seconds || 0).toFixed(3) + 's', 'Decision p95'),
+    stat((l.dispatch_p95_seconds || 0).toFixed(3) + 's', 'Dispatch p95'),
+    stat(l.decision_failures_total || 0, 'Decision failures'),
+    stat(l.dispatch_failures_total || 0, 'Dispatch failures')
+  ].join('');
+  $('connDot').className = 'dot on';
+  $('connText').textContent = 'Connected';
+}
+async function loadDecisions() {
+  const q = new URLSearchParams();
+  if ($('decStatus').value) q.set('status', $('decStatus').value);
+  if ($('decWorkflow').value.trim()) q.set('workflow_id', $('decWorkflow').value.trim());
+  q.set('limit', '100');
+  const d = await api('/api/v1/decisions?' + q.toString());
+  const rows = d.decisions || [];
+  if (!rows.length) { $('decBody').innerHTML = '<tr><td colspan="7" class="empty">No matching decisions</td></tr>'; return; }
+  $('decBody').innerHTML = rows.map(r => `<tr>
+    <td class="mono">${esc(r.decision_id)}</td>
+    <td><a href="index.html?taskid=${encodeURIComponent(r.workflow_id)}">${esc(r.workflow_id)}</a></td>
+    <td>${badge(r.status)}</td>
+    <td>${esc(r.attempts)}/${esc(r.max_attempts)}</td>
+    <td>${esc(r.last_error || '')}</td>
+    <td>${esc((r.created_at || '').replace('T',' ').slice(0,19))}</td>
+    <td>${r.status === 'dead_letter' ? `<button class="small primary" data-redrive="${esc(r.decision_id)}">Redrive</button>` : ''}</td>
+  </tr>`).join('');
+}
+async function loadHistory() {
+  const id = $('wfId').value.trim();
+  if (!id) { msg('Enter a workflow id', true); return; }
+  const d = await api('/api/v1/workflows/' + encodeURIComponent(id) + '/history');
+  const events = d.history || d.events || [];
+  $('histBody').innerHTML = events.length ? events.map(e => `<tr>
+    <td>${esc(e.seq)}</td><td class="mono">${esc(e.event_id)}</td><td>${esc(e.event_type)}</td>
+    <td>${esc(e.tag || '')}</td><td>${esc((e.occurred_at || e.created_at || '').replace('T',' ').slice(0,19))}</td>
+  </tr>`).join('') : '<tr><td colspan="5" class="empty">No history</td></tr>';
+  $('wfEvent').innerHTML = '<option value="">Select an event to reset to…</option>' +
+    events.map(e => `<option value="${esc(e.event_id)}">#${esc(e.seq)} ${esc(e.event_type)} · ${esc(e.event_id)}</option>`).join('');
+}
+async function loadAudit() {
+  const d = await api('/api/v1/audit?limit=40');
+  const rows = d.audit || [];
+  $('auditBody').innerHTML = rows.length ? rows.map(a => `<tr>
+    <td>${esc(a.id)}</td><td>${esc(a.action)}</td><td class="mono">${esc(a.workflow_id || '')}</td>
+    <td>${esc(a.tenant_id || '')}</td><td>${esc(a.actor || '')}</td>
+    <td class="mono">${esc(JSON.stringify(a.detail || {}).slice(0, 180))}</td>
+    <td>${esc((a.created_at || '').replace('T',' ').slice(0,19))}</td>
+  </tr>`).join('') : '<tr><td colspan="7" class="empty">No audit entries</td></tr>';
+}
+const slaState = {targets: {default: {target_ms: 5000, percentile: 0.95}, flows: {}}};
+const fmtMS = v => (Number(v) || 0).toFixed(0) + ' ms';
+async function loadSLA() {
+  const d = await api('/api/v1/ops/sla?window=' + encodeURIComponent($('slaWindow').value));
+  slaState.targets = d.targets || slaState.targets;
+  if (document.activeElement !== $('slaDefaultTarget')) {
+    $('slaDefaultTarget').value = Number(slaState.targets.default?.target_ms) || 5000;
+  }
+  const rows = d.flows || [];
+  $('slaBody').innerHTML = rows.length ? rows.map(r => {
+    const target = Number(r.target_ms) || 5000;
+    return `<tr>
+      <td><b>${esc(r.flow_id)}</b></td>
+      <td>${esc(r.total)}</td>
+      <td>${esc(r.completed)} / ${esc(r.failed)}</td>
+      <td>${fmtMS(r.p50_ms)}</td>
+      <td>${fmtMS(r.p95_ms)}</td>
+      <td>${fmtMS(r.p99_ms)}</td>
+      <td><input type="number" min="1" style="width:90px" data-sla-flow="${esc(r.flow_id)}" value="${target}"></td>
+      <td>${(Number(r.attained_pct) || 0).toFixed(1)}%</td>
+      <td>${badge(r.completed + r.failed > 0 ? (r.compliant ? 'sla_ok' : 'sla_bad') : 'sla_none')}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="9" class="empty">No executions in this window</td></tr>';
+  const slow = d.slow || [];
+  $('slowBody').innerHTML = slow.length ? slow.map(s => `<tr>
+    <td><a href="index.html?taskid=${encodeURIComponent(s.workflow_id)}">${esc(s.workflow_id)}</a></td>
+    <td>${esc(s.flow_id)}</td>
+    <td>${fmtMS(s.duration_ms)}</td>
+    <td>${badge(s.status)}</td>
+    <td>${esc((s.started_at || '').replace('T',' ').slice(0,19))}</td>
+    <td>${esc((s.closed_at || '').replace('T',' ').slice(0,19))}</td>
+  </tr>`).join('') : '<tr><td colspan="6" class="empty">No closed executions in this window</td></tr>';
+}
+async function saveSLATargets() {
+  const def = Number($('slaDefaultTarget').value) || 5000;
+  const pct = Number($('slaPercentile').value) || 0.95;
+  const targets = {default: {target_ms: def, percentile: pct}, flows: {}};
+  document.querySelectorAll('[data-sla-flow]').forEach(el => {
+    const v = Number(el.value);
+    if (v > 0) targets.flows[el.dataset.slaFlow] = {target_ms: v, percentile: pct};
+  });
+  await api('/api/v1/configs/sla-targets', {method: 'PUT', headers: Object.assign({'Content-Type':'application/json'}, headers()), body: JSON.stringify(targets)});
+  msg('SLA targets saved');
+  await loadSLA();
+}
+async function loadReleases() {
+  const d = await api('/api/v1/ops/releases?limit=30');
+  const rows = d.revisions || [];
+  const opts = rows.map(r => `<option value="${esc(r.revision_id)}">#${esc(r.revision_id)} · v${esc(r.catalog_version)}</option>`).join('');
+  const from = $('relFrom').value, to = $('relTo').value;
+  $('relFrom').innerHTML = '<option value="current">current</option>' + opts;
+  $('relTo').innerHTML = '<option value="current">current</option>' + opts;
+  $('relFrom').value = from; $('relTo').value = to;
+  $('relBody').innerHTML = rows.length ? rows.map(r => `<tr>
+    <td>#${esc(r.revision_id)}</td>
+    <td>${esc(r.catalog_version)}</td>
+    <td>${esc(r.graph_version)}</td>
+    <td class="mono">${esc((r.flows || []).join(', '))}</td>
+    <td>${esc(r.note || '')}</td>
+    <td>${esc((r.created_at || '').replace('T',' ').slice(0,19))}</td>
+    <td style="white-space:nowrap">
+      <button class="small" data-rel-diff="${esc(r.revision_id)}">Diff</button>
+      <button class="small" data-rel-validate="${esc(r.revision_id)}">Validate</button>
+      <button class="small" data-rel-canary="${esc(r.revision_id)}">Canary 10%</button>
+      <button class="small" data-rel-promote="${esc(r.revision_id)}">Promote</button>
+      <button class="small danger" data-rel-rollback="${esc(r.revision_id)}">Rollback</button>
+    </td>
+  </tr>`).join('') : '<tr><td colspan="7" class="empty">No releases recorded yet — deploy from Visual Orchestration</td></tr>';
+}
+async function loadReleaseDiff(from, to) {
+  const d = await api('/api/v1/ops/releases/diff?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
+  const lines = (d.summary || []).slice();
+  lines.push(`flows: +${(d.added_flows||[]).length} ~${(d.changed_flows||[]).length} -${(d.removed_flows||[]).length} · routes: +${(d.added_routes||[]).length} ~${(d.changed_routes||[]).length} -${(d.removed_routes||[]).length} · running executions pinned to previous graph: ${d.in_flight_running||0}`);
+  $('relDiffOut').textContent = lines.join('\n');
+}
+async function releaseAction(id, action, query) {
+  if (action === 'validate') {
+    const d = await api('/api/v1/ops/releases/validate', {method:'POST', headers:Object.assign({'Content-Type':'application/json'}, headers()), body:JSON.stringify({revision_id: Number(id)})});
+    $('relDiffOut').textContent = `Shadow validation #${id}: ${d.valid ? 'VALID' : 'INVALID'}\nflows=${d.flows} edges=${d.edges} tags=${d.tags} routes=${d.routes}\nlast 24h executions=${d.recent_total||0}, affected=${d.affected_recent||0}` +
+      ((d.errors||[]).length ? '\nerrors: ' + d.errors.join('; ') : '') + ((d.warnings||[]).length ? '\nwarnings: ' + d.warnings.join('; ') : '');
+    return;
+  }
+  await api('/api/v1/ops/releases/' + encodeURIComponent(id) + '/' + action + (query || ''), {method:'POST'});
+  msg('Release #' + id + ' ' + action + ' completed');
+  await loadReleases();
+}
+async function refreshAll() {
+  try { await loadMetrics(); await loadSLA(); await loadReleases(); await loadDecisions(); await loadAudit(); msg(''); }
+  catch (e) { $('connDot').className = 'dot off'; $('connText').textContent = 'Offline'; msg(e.message, true); }
+}
+async function control(id, action, body) {
+  const r = await fetch('/api/v1/workflows/' + encodeURIComponent(id) + '/' + action, {
+    method: 'POST', headers: Object.assign({'Content-Type':'application/json'}, headers()),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || (r.status + ' failed'));
+  return d;
+}
+$('refreshBtn').onclick = refreshAll;
+$('slaLoadBtn').onclick = () => loadSLA().catch(e => msg(e.message, true));
+$('slaSaveBtn').onclick = () => saveSLATargets().catch(e => msg(e.message, true));
+$('slaWindow').onchange = () => loadSLA().catch(e => msg(e.message, true));
+$('relDiffBtn').onclick = () => loadReleaseDiff($('relFrom').value, $('relTo').value).catch(e => msg(e.message, true));
+$('relValidateBtn').onclick = () => {
+  const id = $('relTo').value !== 'current' ? $('relTo').value : $('relFrom').value;
+  if (id === 'current') { msg('Select a revision to validate', true); return; }
+  return releaseAction(id, 'validate').catch(e => msg(e.message, true));
+};
+$('relReloadBtn').onclick = () => loadReleases().catch(e => msg(e.message, true));
+$('relBody').onclick = async e => {
+  const btn = e.target.closest('button[data-rel-diff],button[data-rel-validate],button[data-rel-canary],button[data-rel-promote],button[data-rel-rollback]'); if (!btn) return;
+  const d = btn.dataset;
+  try {
+    if (d.relDiff) await loadReleaseDiff(d.relDiff, 'current');
+    else if (d.relValidate) await releaseAction(d.relValidate, 'validate');
+    else if (d.relCanary) await releaseAction(d.relCanary, 'canary', '?weight=10');
+    else if (d.relPromote) await releaseAction(d.relPromote, 'promote');
+    else if (d.relRollback) await releaseAction(d.relRollback, 'rollback');
+  } catch (err) { msg(err.message, true); }
+};
+$('decLoadBtn').onclick = () => loadDecisions().catch(e => msg(e.message, true));
+$('wfLoadBtn').onclick = () => loadHistory().catch(e => msg(e.message, true));
+$('decBody').onclick = async e => {
+  const btn = e.target.closest('[data-redrive]'); if (!btn) return;
+  try {
+    await api('/api/v1/decisions/' + encodeURIComponent(btn.dataset.redrive) + '/redrive', {method:'POST'});
+    msg('Decision ' + btn.dataset.redrive + ' redriven');
+    await refreshAll();
+  } catch (err) { msg(err.message, true); }
+};
+$('wfPauseBtn').onclick = async () => { try { await control($('wfId').value.trim(), 'pause'); msg('Workflow paused'); await refreshAll(); } catch (e) { msg(e.message, true); } };
+$('wfResumeBtn').onclick = async () => { try { await control($('wfId').value.trim(), 'resume'); msg('Workflow resumed'); await refreshAll(); } catch (e) { msg(e.message, true); } };
+$('wfCancelBtn').onclick = async () => {
+  const id = $('wfId').value.trim();
+  if (!id) { msg('Enter a workflow id', true); return; }
+  const reason = window.prompt('Cancel this task? Enter a reason (optional):', 'Cancelled by operator');
+  if (reason === null) return;
+  try {
+    await api('/api/v1/flows/' + encodeURIComponent(id) + '/cancel', {
+      method:'POST', headers: Object.assign({'Content-Type':'application/json'}, headers()),
+      body: JSON.stringify({reason})
+    });
+    msg('Workflow cancelled');
+    await refreshAll();
+  } catch (e) { msg(e.message, true); }
+};
+$('wfResetBtn').onclick = async () => {
+  const ev = $('wfEvent').value;
+  if (!ev) { msg('Choose an event to reset to', true); return; }
+  try {
+    const d = await control($('wfId').value.trim(), 'reset', {event_id: ev});
+    msg('Reset to ' + ev + ': ' + JSON.stringify(d.detail));
+    await loadHistory(); await refreshAll();
+  } catch (e) { msg(e.message, true); }
+};
+$('reqSendBtn').onclick = async () => {
+  const id = $('reqId').value.trim();
+  if (!id) { msg('Enter a request_id', true); return; }
+  const body = {request_id: id, flow: $('reqFlow').value, count: Number($('reqCount').value)};
+  try {
+    const first = await api('/api/v1/demo/launch', {method:'POST', headers:Object.assign({'Content-Type':'application/json'}, headers()), body:JSON.stringify(body)});
+    const second = await api('/api/v1/demo/launch', {method:'POST', headers:Object.assign({'Content-Type':'application/json'}, headers()), body:JSON.stringify(body)});
+    $('reqOut').textContent = 'first:  deduplicated=' + !!first.deduplicated + ' taskids=' + JSON.stringify(first.taskids) +
+      '\nsecond: deduplicated=' + !!second.deduplicated + ' taskids=' + JSON.stringify(second.taskids);
+    msg('Idempotency check complete');
+    await refreshAll();
+  } catch (e) { msg(e.message, true); }
+};
+refreshAll();
+setInterval(() => { if (!document.hidden) loadMetrics().catch(() => {}); }, 5000);
+</script>
+</body>
+</html>
