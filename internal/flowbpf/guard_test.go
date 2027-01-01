@@ -41,8 +41,8 @@ func TestIPv4(t *testing.T) {
 	}
 }
 
-func TestGuardSpec(t *testing.T) {
-	for _, opts := range []Options{
+func guardOptionMatrix() []Options {
+	return []Options{
 		{Enforce: false, Redirect: false},
 		{Enforce: true, Redirect: false},
 		{Enforce: false, Redirect: true},
@@ -50,36 +50,24 @@ func TestGuardSpec(t *testing.T) {
 		{Enforce: false, Redirect: true, Selective: true},
 		{Enforce: true, Redirect: true, Selective: true},
 		{Enforce: false, Redirect: false, Selective: true},
-	} {
+	}
+}
+
+func TestGuardSpec(t *testing.T) {
+	for _, opts := range guardOptionMatrix() {
 		spec, err := GuardSpec(opts)
 		if err != nil {
 			t.Fatalf("GuardSpec(%+v): %v", opts, err)
 		}
-		prog := spec.Programs["flow_guard"]
-		if prog == nil {
-			t.Fatal("missing flow_guard program")
-		}
-		if prog.Type != ebpf.CGroupSockAddr || prog.AttachType != ebpf.AttachCGroupInet4Connect {
-			t.Fatalf("unexpected program type/attach: %v/%v", prog.Type, prog.AttachType)
-		}
-		if prog.License != "Apache-2.0" {
-			t.Fatalf("unexpected license: %q", prog.License)
-		}
-		symbols, err := prog.Instructions.SymbolOffsets()
-		if err != nil {
-			t.Fatalf("SymbolOffsets(%+v): %v", opts, err)
-		}
-		for ref := range prog.Instructions.ReferenceOffsets() {
-			if _, isMap := spec.Maps[ref]; isMap {
-				continue
-			}
-			if _, ok := symbols[ref]; !ok {
-				t.Fatalf("GuardSpec(%+v): unresolved jump label %q", opts, ref)
-			}
-		}
 		wantMaps := map[string]func(*ebpf.MapSpec) bool{
 			"flow_policy":     func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
 			"flow_app_policy": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
+			"flow_policy6": func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.Hash && m.KeySize == Policy6KeySize && m.ValueSize == 4
+			},
+			"flow_app_policy6": func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.Hash && m.KeySize == Policy6KeySize && m.ValueSize == 4
+			},
 			"flow_app_cgroup": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
 			"flow_app_comm":   func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == CommSize && m.ValueSize == 4 },
 			"flow_comm_stats": func(m *ebpf.MapSpec) bool {
@@ -97,10 +85,16 @@ func TestGuardSpec(t *testing.T) {
 			wantMaps["flow_trace_policy"] = func(m *ebpf.MapSpec) bool {
 				return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 && m.MaxEntries >= 256
 			}
+			wantMaps["flow_trace_policy6"] = func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.Hash && m.KeySize == Policy6KeySize && m.ValueSize == 4 && m.MaxEntries >= 256
+			}
 		}
 		if opts.Redirect {
 			wantMaps["flow_orig_dst"] = func(m *ebpf.MapSpec) bool {
 				return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == OrigDstValueSize
+			}
+			wantMaps["flow_orig_dst6"] = func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == OrigDst6ValueSize
 			}
 		}
 		for name, check := range wantMaps {
@@ -112,53 +106,88 @@ func TestGuardSpec(t *testing.T) {
 		if len(spec.Maps) != len(wantMaps) {
 			t.Fatalf("map count = %d, want %d", len(spec.Maps), len(wantMaps))
 		}
-		if _, err := prog.Instructions.SymbolOffsets(); err != nil {
-			t.Fatalf("invalid BPF jump labels: %v", err)
-		}
-		refs := prog.Instructions.ReferenceOffsets()
-		if opts.Selective {
-			if len(refs["flow_trace_policy"]) == 0 {
-				t.Fatal("missing flow_trace_policy reference in selective mode")
+
+		for _, progName := range []string{"flow_guard", "flow_guard6"} {
+			prog := spec.Programs[progName]
+			if prog == nil {
+				t.Fatalf("missing %s program", progName)
 			}
-			if _, ok := symbols["decision_direct"]; !ok {
-				t.Fatal("missing decision_direct label in selective mode")
+			wantAttach := ebpf.AttachCGroupInet4Connect
+			suffix := ""
+			if progName == "flow_guard6" {
+				wantAttach = ebpf.AttachCGroupInet6Connect
+				suffix = "6"
 			}
-		}
-		for _, name := range []string{"flow_policy", "flow_app_policy", "flow_app_cgroup", "flow_app_comm", "flow_stats", "flow_cgroup_stats", "flow_comm_stats", "flow_events"} {
-			if len(refs[name]) == 0 {
-				t.Fatalf("missing map reference to %s", name)
+			if prog.Type != ebpf.CGroupSockAddr || prog.AttachType != wantAttach {
+				t.Fatalf("%s: unexpected program type/attach: %v/%v", progName, prog.Type, prog.AttachType)
 			}
-		}
-		if opts.Redirect && len(refs["flow_orig_dst"]) == 0 {
-			t.Fatal("missing flow_orig_dst reference in redirect mode")
-		}
-		labels := make(map[string]int64)
-		for _, ins := range prog.Instructions {
-			if sym := ins.Symbol(); sym != "" {
-				labels[sym] = ins.Constant
+			if prog.License != "Apache-2.0" {
+				t.Fatalf("%s: unexpected license: %q", progName, prog.License)
 			}
-		}
-		wantMiss := int64(1)
-		if opts.Enforce {
-			wantMiss = 0
-		}
-		if labels["miss_global_done"] != wantMiss {
-			t.Fatalf("allowOnMiss = %d, want %d", labels["miss_global_done"], wantMiss)
-		}
-		if !opts.Redirect {
-			wantBypass := int64(1)
+			symbols, err := prog.Instructions.SymbolOffsets()
+			if err != nil {
+				t.Fatalf("SymbolOffsets(%+v, %s): %v", opts, progName, err)
+			}
+			for ref := range prog.Instructions.ReferenceOffsets() {
+				if _, isMap := spec.Maps[ref]; isMap {
+					continue
+				}
+				if _, ok := symbols[ref]; !ok {
+					t.Fatalf("GuardSpec(%+v, %s): unresolved jump label %q", opts, progName, ref)
+				}
+			}
+			refs := prog.Instructions.ReferenceOffsets()
+			if opts.Selective {
+				if len(refs["flow_trace_policy"+suffix]) == 0 {
+					t.Fatalf("%s: missing flow_trace_policy%s reference in selective mode", progName, suffix)
+				}
+				if _, ok := symbols["decision_direct"]; !ok {
+					t.Fatalf("%s: missing decision_direct label in selective mode", progName)
+				}
+			}
+			for _, name := range []string{
+				"flow_policy" + suffix, "flow_app_policy" + suffix, "flow_app_cgroup", "flow_app_comm",
+				"flow_stats", "flow_cgroup_stats", "flow_comm_stats", "flow_events",
+			} {
+				if len(refs[name]) == 0 {
+					t.Fatalf("%s: missing map reference to %s", progName, name)
+				}
+			}
+			if opts.Redirect && len(refs["flow_orig_dst"+suffix]) == 0 {
+				t.Fatalf("%s: missing flow_orig_dst%s reference in redirect mode", progName, suffix)
+			}
+			labels := make(map[string]int64)
+			for _, ins := range prog.Instructions {
+				if sym := ins.Symbol(); sym != "" {
+					labels[sym] = ins.Constant
+				}
+			}
+			wantMiss := int64(1)
 			if opts.Enforce {
-				wantBypass = 0
+				wantMiss = 0
 			}
-			if labels["event_done"] != wantBypass {
-				t.Fatalf("allowOnBypass = %d, want %d", labels["event_done"], wantBypass)
+			if labels["miss_global_done"] != wantMiss {
+				t.Fatalf("%s: allowOnMiss = %d, want %d", progName, labels["miss_global_done"], wantMiss)
 			}
-		} else {
-			if uint32(labels["rewrite_proxy"]) != ProxyIP4 {
-				t.Fatalf("redirect proxy IP = %#x, want %#x", labels["rewrite_proxy"], ProxyIP4)
-			}
-			if _, ok := labels["event_done"]; !ok {
-				t.Fatal("missing event_done label in redirect mode")
+			if !opts.Redirect {
+				wantBypass := int64(1)
+				if opts.Enforce {
+					wantBypass = 0
+				}
+				if labels["event_done"] != wantBypass {
+					t.Fatalf("%s: allowOnBypass = %d, want %d", progName, labels["event_done"], wantBypass)
+				}
+			} else {
+				wantProxy := uint32(ProxyIP4)
+				if progName == "flow_guard6" {
+					wantProxy = ProxyIP6Last
+				}
+				if uint32(labels["rewrite_proxy"]) != wantProxy {
+					t.Fatalf("%s: redirect proxy = %#x, want %#x", progName, labels["rewrite_proxy"], wantProxy)
+				}
+				if _, ok := labels["event_done"]; !ok {
+					t.Fatalf("%s: missing event_done label in redirect mode", progName)
+				}
 			}
 		}
 	}
@@ -168,91 +197,85 @@ func TestGuardSpec(t *testing.T) {
 // from entry, catching control-flow mistakes that the kernel verifier rejects
 // with "unreachable insn" before they ever reach a node.
 func TestGuardSpecReachable(t *testing.T) {
-	for _, opts := range []Options{
-		{Enforce: false, Redirect: false},
-		{Enforce: true, Redirect: false},
-		{Enforce: false, Redirect: true},
-		{Enforce: true, Redirect: true},
-		{Enforce: false, Redirect: true, Selective: true},
-		{Enforce: true, Redirect: true, Selective: true},
-		{Enforce: false, Redirect: false, Selective: true},
-	} {
+	for _, opts := range guardOptionMatrix() {
 		spec, err := GuardSpec(opts)
 		if err != nil {
 			t.Fatalf("GuardSpec(%+v): %v", opts, err)
 		}
-		insns := spec.Programs["flow_guard"].Instructions
-		syms, err := insns.SymbolOffsets()
-		if err != nil {
-			t.Fatalf("SymbolOffsets(%+v): %v", opts, err)
-		}
-		raw := make([]int, len(insns)+1)
-		total := 0
-		for i, ins := range insns {
-			raw[i] = total
-			total += int(ins.Size() / 8)
-		}
-		raw[len(insns)] = total
-		seen := map[int]bool{0: true}
-		queue := []int{0}
-		for len(queue) > 0 {
-			idx := queue[0]
-			queue = queue[1:]
-			ai := -1
-			for i := range insns {
-				if raw[i] == idx {
-					ai = i
-					break
+		for _, progName := range []string{"flow_guard", "flow_guard6"} {
+			insns := spec.Programs[progName].Instructions
+			syms, err := insns.SymbolOffsets()
+			if err != nil {
+				t.Fatalf("SymbolOffsets(%+v): %v", opts, err)
+			}
+			raw := make([]int, len(insns)+1)
+			total := 0
+			for i, ins := range insns {
+				raw[i] = total
+				total += int(ins.Size() / 8)
+			}
+			raw[len(insns)] = total
+			seen := map[int]bool{0: true}
+			queue := []int{0}
+			for len(queue) > 0 {
+				idx := queue[0]
+				queue = queue[1:]
+				ai := -1
+				for i := range insns {
+					if raw[i] == idx {
+						ai = i
+						break
+					}
 				}
-			}
-			if ai < 0 {
-				continue
-			}
-			ins := insns[ai]
-			next := raw[ai+1]
-			add := func(target int) {
-				if target >= 0 && target < total && !seen[target] {
-					seen[target] = true
-					queue = append(queue, target)
-				}
-			}
-			if ins.OpCode.Class().IsJump() {
-				switch ins.OpCode.JumpOp() {
-				case asm.Exit:
+				if ai < 0 {
 					continue
-				case asm.Call:
-					add(next)
-					continue
-				case asm.Ja:
-				default:
-					add(next)
 				}
-				if ref := ins.Reference(); ref != "" {
-					if off, ok := syms[ref]; ok {
-						add(raw[off])
+				ins := insns[ai]
+				next := raw[ai+1]
+				add := func(target int) {
+					if target >= 0 && target < total && !seen[target] {
+						seen[target] = true
+						queue = append(queue, target)
+					}
+				}
+				if ins.OpCode.Class().IsJump() {
+					switch ins.OpCode.JumpOp() {
+					case asm.Exit:
+						continue
+					case asm.Call:
+						add(next)
+						continue
+					case asm.Ja:
+					default:
+						add(next)
+					}
+					if ref := ins.Reference(); ref != "" {
+						if off, ok := syms[ref]; ok {
+							add(raw[off])
+						}
+					} else {
+						add(next + int(ins.Offset))
 					}
 				} else {
-					add(next + int(ins.Offset))
-				}
-			} else {
-				add(next)
-			}
-		}
-		for i := 0; i < total; i++ {
-			if seen[i] {
-				continue
-			}
-			// LoadMapPtr expands to two raw instructions; the second is a
-			// pseudo-instruction filler and is never a branch target.
-			isFiller := false
-			for j, ins := range insns {
-				if raw[j] == i-1 && ins.Size()/8 == 2 {
-					isFiller = true
-					break
+					add(next)
 				}
 			}
-			if !isFiller {
-				t.Fatalf("GuardSpec(%+v): unreachable BPF instruction at raw index %d", opts, i)
+			for i := 0; i < total; i++ {
+				if seen[i] {
+					continue
+				}
+				// LoadMapPtr expands to two raw instructions; the second is a
+				// pseudo-instruction filler and is never a branch target.
+				isFiller := false
+				for j, ins := range insns {
+					if raw[j] == i-1 && ins.Size()/8 == 2 {
+						isFiller = true
+						break
+					}
+				}
+				if !isFiller {
+					t.Fatalf("GuardSpec(%+v, %s): unreachable BPF instruction at raw index %d", opts, progName, i)
+				}
 			}
 		}
 	}

@@ -103,6 +103,84 @@ func parseIPv4(s string) uint32 {
 	return ip
 }
 
+// staticTargets is the operator-supplied L4 trace set, kept separate from the
+// routes-k8s set so it is never dropped when a Service disappears.
+type staticTargets struct {
+	v4 []flowbpf.PolicyKey
+	v6 []flowbpf.PolicyKey6
+}
+
+func (s staticTargets) empty() bool { return len(s.v4) == 0 && len(s.v6) == 0 }
+
+// parseStaticTraceTargets parses "IP:port" and "[IPv6]:port" entries. IPv6
+// addresses must be bracketed (net.SplitHostPort), which keeps the port from
+// being mistaken for the last hextet.
+func parseStaticTraceTargets(raw string) (staticTargets, error) {
+	var out staticTargets
+	seen4 := map[flowbpf.PolicyKey]bool{}
+	seen6 := map[flowbpf.PolicyKey6]bool{}
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(item)
+		if err != nil {
+			return out, fmt.Errorf("invalid trace target %q (want IP:port or [IPv6]:port): %w", item, err)
+		}
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || port == 0 {
+			return out, fmt.Errorf("invalid trace target port in %q", item)
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return out, fmt.Errorf("invalid trace target IP %q", host)
+		}
+		np := flowbpf.NetworkPort(uint16(port))
+		if v4 := ip.To4(); v4 != nil {
+			v, _ := flowbpf.IPv4(v4.String())
+			k := flowbpf.PolicyKey{IP: v, Port: np}
+			if !seen4[k] {
+				seen4[k] = true
+				out.v4 = append(out.v4, k)
+			}
+			continue
+		}
+		k := flowbpf.PolicyKey6{Port: np}
+		copy(k.IP6[:], ip.To16())
+		if !seen6[k] {
+			seen6[k] = true
+			out.v6 = append(out.v6, k)
+		}
+	}
+	return out, nil
+}
+
+// mergeStaticTargets adds operator-pinned destinations to a resolved snapshot.
+func mergeStaticTargets(d flowbpf.TraceDestinations, s staticTargets) flowbpf.TraceDestinations {
+	seen4 := make(map[flowbpf.PolicyKey]bool, len(d.V4))
+	for _, k := range d.V4 {
+		seen4[k] = true
+	}
+	seen6 := make(map[flowbpf.PolicyKey6]bool, len(d.V6))
+	for _, k := range d.V6 {
+		seen6[k] = true
+	}
+	for _, k := range s.v4 {
+		if !seen4[k] {
+			seen4[k] = true
+			d.V4 = append(d.V4, k)
+		}
+	}
+	for _, k := range s.v6 {
+		if !seen6[k] {
+			seen6[k] = true
+			d.V6 = append(d.V6, k)
+		}
+	}
+	return d
+}
+
 func escapeLabel(s string) string {
 	r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n")
 	return r.Replace(s)
@@ -163,6 +241,33 @@ func renderPrometheus(s flowbpf.Stats, subjects map[flowbpf.SubjectKey]uint64, r
 	return b.String()
 }
 
+// renderChurnMetrics exposes how the service IP -> BPF map reconciliation is
+// behaving: how often the trace set changed, whether the Kubernetes watch is
+// delivering events, and how fresh the authoritative snapshot is.
+func renderChurnMetrics(trace *flowbpf.TraceResolver, kube *flowbpf.KubeServiceResolver) string {
+	var b strings.Builder
+	if trace != nil {
+		fmt.Fprintf(&b, "# HELP sigilflow_bpf_trace_target_changes_total Effective IPv4/IPv6 trace target set changes.\n"+
+			"# TYPE sigilflow_bpf_trace_target_changes_total counter\n"+
+			"sigilflow_bpf_trace_target_changes_total %d\n", trace.TargetChanges())
+		fmt.Fprintf(&b, "# HELP sigilflow_bpf_trace_target_grace_seconds Seconds a retired destination stays in the trace maps.\n"+
+			"# TYPE sigilflow_bpf_trace_target_grace_seconds gauge\n"+
+			"sigilflow_bpf_trace_target_grace_seconds %g\n", trace.Grace().Seconds())
+		fmt.Fprintf(&b, "# HELP sigilflow_bpf_trace_target_retired Destinations kept alive by the grace window.\n"+
+			"# TYPE sigilflow_bpf_trace_target_retired gauge\n"+
+			"sigilflow_bpf_trace_target_retired %d\n", trace.RetiredTargets())
+	}
+	if kube != nil {
+		fmt.Fprintf(&b, "# HELP sigilflow_bpf_kube_watch_events_total Service/EndpointSlice watch events observed.\n"+
+			"# TYPE sigilflow_bpf_kube_watch_events_total counter\n"+
+			"sigilflow_bpf_kube_watch_events_total %d\n", kube.WatchEvents())
+		fmt.Fprintf(&b, "# HELP sigilflow_bpf_kube_snapshot_age_seconds Age of the Kube Service/EndpointSlice snapshot.\n"+
+			"# TYPE sigilflow_bpf_kube_snapshot_age_seconds gauge\n"+
+			"sigilflow_bpf_kube_snapshot_age_seconds %g\n", kube.SnapshotAge().Seconds())
+	}
+	return b.String()
+}
+
 type eventView struct {
 	Namespace string `json:"namespace,omitempty"`
 	Pod       string `json:"pod,omitempty"`
@@ -172,6 +277,7 @@ type eventView struct {
 	DestIP    string `json:"dest_ip"`
 	DestPort  uint16 `json:"dest_port"`
 	Result    string `json:"result"`
+	Family    string `json:"family,omitempty"`
 }
 
 func formatDestIP(ip uint32) string {
@@ -191,9 +297,12 @@ func main() {
 	appAllow := flag.String("app-allow-ports", "53,8848,18070,9092", "comma-separated TCP ports or IP:port pairs allowed for managed app containers")
 	redirect := flag.Bool("redirect", false, "transparently rewrite managed-app bypass connects to the local proxy and record original destinations")
 	selective := flag.Bool("selective", false, "redirect only destinations derived from routes-k8s; other managed-app connects go direct")
+	extraTargets := flag.String("extra-trace-targets", "", "comma-separated static L4 trace destinations (IP:port or [IPv6]:port) added to the routes-k8s set")
+	targetGrace := flag.Duration("target-grace", 30*time.Second, "how long a destination that vanished from the Kube snapshot stays redirected, covering stale application DNS caches")
 	configURL := flag.String("config-center-url", "", "config center base URL serving routes-k8s (required by -selective)")
 	configBackend := flag.String("config-backend", "", "config center backend: builtin/http or nacos (defaults to CONFIG_CENTER_BACKEND or builtin)")
 	origDstMap := flag.String("orig-dst-map", "/sys/fs/bpf/sigilflow/orig_dst", "bpffs path to pin the socket-cookie original-destination map when -redirect is set")
+	origDstMap6 := flag.String("orig-dst-map6", "/sys/fs/bpf/sigilflow/orig_dst6", "bpffs path to pin the IPv6 socket-cookie original-destination map (cgroup/connect6)")
 	cgroupRoot := flag.String("cgroup-root", "/sys/fs/cgroup", "host cgroup v2 root used for cgroup ID to Pod resolution")
 	hostProc := flag.String("host-proc", "/host/proc", "host /proc mount used to read container process comms")
 	attr := flag.Bool("pod-attribution", true, "resolve cgroup IDs / comms to namespace/pod/container via the Kubernetes API")
@@ -230,6 +339,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid -app-allow-ports: %v", err)
 	}
+	statics, err := parseStaticTraceTargets(*extraTargets)
+	if err != nil {
+		log.Fatalf("invalid -extra-trace-targets: %v", err)
+	}
+	if !statics.empty() && !*selective {
+		log.Printf("warning: -extra-trace-targets has no effect without -selective")
+	}
 	// Managed app containers must always be able to reach their pod-local proxy.
 	appPolicy = append(appPolicy,
 		flowbpf.PolicyKey{IP: flowbpf.ProxyIP4, Port: flowbpf.ProxyPort},
@@ -260,7 +376,10 @@ func main() {
 	// guard never starts with an empty map and silently lets traced calls
 	// bypass the sidecar.
 	var traceResolver *flowbpf.TraceResolver
+	var kubeResolver *flowbpf.KubeServiceResolver
+	var changes <-chan struct{}
 	var initialTargets []flowbpf.PolicyKey
+	var initialTargets6 []flowbpf.PolicyKey6
 	if *selective {
 		if *configURL == "" {
 			log.Fatal("-selective requires -config-center-url (the routes-k8s source)")
@@ -269,24 +388,30 @@ func main() {
 			URL:         *configURL,
 			BackendKind: *configBackend,
 		})
-		if kubeResolver, err := flowbpf.NewKubeServiceResolver(true); err != nil {
+		traceResolver.SetGrace(*targetGrace)
+		var err error
+		kubeResolver, err = flowbpf.NewKubeServiceResolver(true)
+		if err != nil {
 			log.Printf("Kubernetes Service resolution unavailable, falling back to DNS: %v", err)
 		} else {
 			traceResolver.SetServiceResolver(kubeResolver)
-			log.Printf("using Kubernetes Service API for service name -> ClusterIP resolution")
+			changes = kubeResolver.Changes()
+			go kubeResolver.Watch(ctx)
+			log.Printf("using Kubernetes Service API + watch for service name -> L4 destination resolution")
 		}
 		go traceResolver.Watch(ctx)
-		var err error
-		initialTargets, err = traceResolver.Targets(ctx)
+		var dests flowbpf.TraceDestinations
+		dests, err = traceResolver.Resolve(ctx)
 		if err != nil {
 			log.Printf("initial trace targets unavailable: %v", err)
-			initialTargets = nil
 		}
+		dests = mergeStaticTargets(dests, statics)
+		initialTargets, initialTargets6 = dests.V4, dests.V6
 	}
 
 	opts := flowbpf.Options{
 		Enforce: *enforce, Redirect: *redirect, Selective: *selective,
-		TraceTargets: initialTargets,
+		TraceTargets: initialTargets, TraceTargets6: initialTargets6,
 	}
 	guard, err := flowbpf.AttachWithOptions(cgroupPath, opts, policy, appPolicy, initialCgroups, initialComms)
 	if err != nil {
@@ -298,36 +423,56 @@ func main() {
 			log.Fatalf("pin original destination map: %v", err)
 		}
 		log.Printf("pinned original destination map to %s", *origDstMap)
+		if err := guard.PinOrigDst6(*origDstMap6); err != nil {
+			log.Fatalf("pin IPv6 original destination map: %v", err)
+		}
+		log.Printf("pinned IPv6 original destination map to %s", *origDstMap6)
 	}
-	log.Printf("attached cgroup/connect4 guard to %s (enforce=%v redirect=%v selective=%v trace_targets=%d global=%s app=%s)",
-		cgroupPath, *enforce, *redirect, *selective, len(initialTargets), *allow, *appAllow)
+	log.Printf("attached cgroup/connect4+connect6 guard to %s (enforce=%v redirect=%v selective=%v trace_targets=%d/%d trace_grace=%s connect6=%v global=%s app=%s)",
+		cgroupPath, *enforce, *redirect, *selective, len(initialTargets), len(initialTargets6), *targetGrace, guard.Connect6(), *allow, *appAllow)
 
 	var eventMu sync.Mutex
 	var recent []eventView
+	var refreshMu sync.Mutex
 	refreshManaged := func() {
+		refreshMu.Lock()
+		defer refreshMu.Unlock()
 		if traceResolver != nil {
-			targets, err := traceResolver.Targets(ctx)
+			var dests flowbpf.TraceDestinations
+			dests, err := traceResolver.Resolve(ctx)
 			if err != nil {
 				log.Printf("resolve trace targets: %v", err)
-			} else if err := guard.SetTraceTargets(targets); err != nil {
-				log.Printf("update trace targets: %v", err)
+			}
+			dests = mergeStaticTargets(dests, statics)
+			// Never empty the BPF maps on a transient resolution failure:
+			// the guard's current set is the last known good one.
+			if len(dests.V4) == 0 && len(dests.V6) == 0 {
+				log.Printf("keeping last good trace targets (no destinations resolved)")
+			} else {
+				if err := guard.SetTraceTargets(dests.V4); err != nil {
+					log.Printf("update trace targets: %v", err)
+				}
+				if err := guard.SetTraceTargets6(dests.V6); err != nil {
+					log.Printf("update IPv6 trace targets: %v", err)
+				}
 			}
 		}
-		if resolver == nil {
-			return
+		if resolver != nil {
+			if err := resolver.Refresh(); err != nil {
+				log.Printf("refresh cgroup/Pod mapping: %v", err)
+			} else {
+				ids := resolver.ManagedCgroupIDs()
+				if err := guard.SetManagedCgroups(ids); err != nil {
+					log.Printf("update managed cgroups: %v", err)
+				}
+				comms := resolver.ManagedComms()
+				if err := guard.SetManagedComms(comms); err != nil {
+					log.Printf("update managed comms: %v", err)
+				}
+			}
 		}
-		if err := resolver.Refresh(); err != nil {
-			log.Printf("refresh cgroup/Pod mapping: %v", err)
-			return
-		}
-		ids := resolver.ManagedCgroupIDs()
-		if err := guard.SetManagedCgroups(ids); err != nil {
-			log.Printf("update managed cgroups: %v", err)
-		}
-		comms := resolver.ManagedComms()
-		if err := guard.SetManagedComms(comms); err != nil {
-			log.Printf("update managed comms: %v", err)
-		}
+		// Drain the ringbuf on every refresh even when Pod attribution is off;
+		// otherwise a full ringbuf silently stops emitting further events.
 		events, err := guard.ReadBypassEvents(128)
 		if err == nil && len(events) > 0 {
 			views := make([]eventView, 0, len(events))
@@ -339,12 +484,19 @@ func main() {
 					DestPort: formatDestPort(e.Port),
 					Result:   "bypass",
 				}
-				info, ok := resolver.LookupByComm(e.Comm)
-				if !ok {
-					info, ok = resolver.Lookup(e.CgroupID)
+				if e.Family == flowbpf.Family6 && len(e.IP6) > 0 {
+					v.DestIP, v.Family = net.IP(e.IP6).String(), "ipv6"
+				} else {
+					v.Family = "ipv4"
 				}
-				if ok {
-					v.Namespace, v.Pod, v.Container = info.Namespace, info.Pod, info.Container
+				if resolver != nil {
+					info, ok := resolver.LookupByComm(e.Comm)
+					if !ok {
+						info, ok = resolver.Lookup(e.CgroupID)
+					}
+					if ok {
+						v.Namespace, v.Pod, v.Container = info.Namespace, info.Pod, info.Container
+					}
 				}
 				views = append(views, v)
 			}
@@ -362,10 +514,52 @@ func main() {
 	go func() {
 		t := time.NewTicker(*refresh)
 		defer t.Stop()
-		for range t.C {
-			refreshManaged()
+		for {
+			select {
+			case <-t.C:
+				refreshManaged()
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
+	// A Service recreation or headless Pod restart changes the numeric
+	// destination that connect4/connect6 must match. The watch invalidates the
+	// Kube snapshot; react to it immediately (debounced, so a burst of
+	// EndpointSlice events causes a single reconcile) instead of waiting for
+	// the next refresh tick or the cache TTL.
+	if changes != nil {
+		go func() {
+			var timer *time.Timer
+			var fire <-chan time.Time
+			for {
+				select {
+				case <-changes:
+					if timer == nil {
+						timer = time.NewTimer(200 * time.Millisecond)
+					} else {
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						timer.Reset(200 * time.Millisecond)
+					}
+					fire = timer.C
+				case <-fire:
+					fire = nil
+					refreshManaged()
+					log.Printf("refreshed trace targets after Kubernetes watch event")
+				case <-ctx.Done():
+					if timer != nil {
+						timer.Stop()
+					}
+					return
+				}
+			}
+		}()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -381,8 +575,21 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"status":"ok","guard":"cgroup/connect4","allowed":%d,"missed":%d,"bypass":%d,"direct":%d,"enforce":%v,"redirect":%v,"selective":%v,"trace_targets":%d}`,
-			stats.Allowed, stats.Missed, stats.Bypass, stats.Direct, *enforce, *redirect, *selective, len(targets))
+		targets6, err := guard.TraceTargets6()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		changes, watchEvents := uint64(0), uint64(0)
+		if traceResolver != nil {
+			changes = traceResolver.TargetChanges()
+		}
+		if kubeResolver != nil {
+			watchEvents = kubeResolver.WatchEvents()
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"ok","guard":"cgroup/connect4+connect6","allowed":%d,"missed":%d,"bypass":%d,"direct":%d,"enforce":%v,"redirect":%v,"selective":%v,"connect6":%v,"trace_targets":%d,"trace_targets6":%d,"trace_target_changes":%d,"kube_watch_events":%d}`,
+			stats.Allowed, stats.Missed, stats.Bypass, stats.Direct, *enforce, *redirect, *selective,
+			guard.Connect6(), len(targets), len(targets6), changes, watchEvents)
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		stats, err := guard.Stats()
@@ -396,7 +603,7 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = w.Write([]byte(renderPrometheus(stats, subjects, resolver)))
+		_, _ = w.Write([]byte(renderPrometheus(stats, subjects, resolver) + renderChurnMetrics(traceResolver, kubeResolver)))
 	})
 	mux.HandleFunc("GET /debug", func(w http.ResponseWriter, _ *http.Request) {
 		comms, err := guard.ManagedComms()
@@ -417,11 +624,28 @@ func main() {
 			}
 			sort.Strings(svcs)
 		}
+		targets6, _ := guard.TraceTargets6()
+		debug := map[string]any{
+			"managed_comms": comms, "trace_targets": len(targets), "trace_targets6": len(targets6),
+			"trace_source": source, "trace_services": svcs, "connect6": guard.Connect6(),
+		}
+		if traceResolver != nil {
+			debug["target_changes"] = traceResolver.TargetChanges()
+			debug["target_grace_seconds"] = traceResolver.Grace().Seconds()
+			debug["retired_targets"] = traceResolver.RetiredTargets()
+			if !traceResolver.LastTargetChange().IsZero() {
+				debug["target_changes_at"] = traceResolver.LastTargetChange().Format(time.RFC3339Nano)
+			}
+		}
+		if kubeResolver != nil {
+			debug["kube_watch_events"] = kubeResolver.WatchEvents()
+			debug["kube_snapshot_age_seconds"] = kubeResolver.SnapshotAge().Seconds()
+			if !kubeResolver.LastWatchEvent().IsZero() {
+				debug["last_kube_watch_event"] = kubeResolver.LastWatchEvent().Format(time.RFC3339Nano)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"managed_comms": comms, "trace_targets": len(targets),
-			"trace_source": source, "trace_services": svcs,
-		})
+		_ = json.NewEncoder(w).Encode(debug)
 	})
 	mux.HandleFunc("GET /targets", func(w http.ResponseWriter, _ *http.Request) {
 		targets, err := guard.TraceTargets()
@@ -429,10 +653,20 @@ func main() {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		out := make([]map[string]any, 0, len(targets))
+		targets6, err := guard.TraceTargets6()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		out := make([]map[string]any, 0, len(targets)+len(targets6))
 		for _, k := range targets {
 			out = append(out, map[string]any{
-				"dest_ip": formatDestIP(k.IP), "dest_port": formatDestPort(k.Port),
+				"family": "ipv4", "dest_ip": formatDestIP(k.IP), "dest_port": formatDestPort(k.Port),
+			})
+		}
+		for _, k := range targets6 {
+			out = append(out, map[string]any{
+				"family": "ipv6", "dest_ip": net.IP(k.IP6[:]).String(), "dest_port": formatDestPort(k.Port),
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")

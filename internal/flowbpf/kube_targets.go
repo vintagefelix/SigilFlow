@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,10 +29,27 @@ var ErrServiceNotFound = errors.New("kubernetes service not found")
 
 // ServiceTarget is one L4 destination of a Kubernetes Service. Port == 0 means
 // "use the service port from routes-k8s"; a non-zero Port is the endpoint
-// (targetPort) learned from an EndpointSlice for a headless Service.
+// (targetPort) learned from an EndpointSlice for a headless Service. V6 selects
+// IP6 (network-order 16 bytes) instead of IP (bpf_sock_addr.user_ip4 layout).
 type ServiceTarget struct {
 	IP   uint32
+	IP6  [16]byte
+	V6   bool
 	Port uint16
+}
+
+func ipToTarget(ip net.IP, port uint16) (ServiceTarget, bool) {
+	if v4 := ip.To4(); v4 != nil {
+		v, _ := IPv4(v4.String())
+		return ServiceTarget{IP: v, Port: port}, true
+	}
+	if v6 := ip.To16(); v6 != nil {
+		var t ServiceTarget
+		copy(t.IP6[:], v6)
+		t.V6, t.Port = true, port
+		return t, true
+	}
+	return ServiceTarget{}, false
 }
 
 // ServiceResolver turns the service names used by application code into the
@@ -49,21 +68,28 @@ type KubeServiceResolver struct {
 	namespace string
 	client    *http.Client
 
-	mu        sync.Mutex
-	services  map[string][]ServiceTarget
-	cachedAt  time.Time
-	cacheTTL  time.Duration
-	lastError error
+	watchClient *http.Client
+
+	mu             sync.Mutex
+	services       map[string][]ServiceTarget
+	cachedAt       time.Time
+	cacheTTL       time.Duration
+	lastError      error
+	watchEvents    uint64
+	lastWatchEvent time.Time
+	changes        chan struct{}
 }
 
 // NewKubeServiceResolver builds a resolver from the standard in-cluster
 // service account credentials.
 func NewKubeServiceResolver(useInCluster bool) (*KubeServiceResolver, error) {
 	r := &KubeServiceResolver{
-		namespace: "default",
-		client:    &http.Client{Timeout: 5 * time.Second},
-		cacheTTL:  10 * time.Second,
-		services:  map[string][]ServiceTarget{},
+		namespace:   "default",
+		client:      &http.Client{Timeout: 5 * time.Second},
+		watchClient: &http.Client{}, // streaming watch must not have a request timeout
+		cacheTTL:    10 * time.Second,
+		services:    map[string][]ServiceTarget{},
+		changes:     make(chan struct{}, 1),
 	}
 	if !useInCluster {
 		return r, nil
@@ -89,7 +115,9 @@ func NewKubeServiceResolver(useInCluster bool) (*KubeServiceResolver, error) {
 	if !pool.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("service account CA is invalid")
 	}
-	r.client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}
+	r.client.Transport = transport
+	r.watchClient.Transport = transport
 	if ns, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
 		if v := strings.TrimSpace(string(ns)); v != "" {
 			r.namespace = v
@@ -104,6 +132,59 @@ func (r *KubeServiceResolver) SetAPI(base, token string, client *http.Client) {
 	r.token = token
 	if client != nil {
 		r.client = client
+		r.watchClient.Transport = client.Transport
+	}
+}
+
+// Changes is signalled whenever the Kubernetes watch observes a Service or
+// EndpointSlice change, i.e. whenever a service name -> IP mapping may have
+// moved. The channel is buffered with size 1 so bursts coalesce naturally.
+func (r *KubeServiceResolver) Changes() <-chan struct{} { return r.changes }
+
+// Invalidate forces the next Resolve to reload the API snapshot immediately.
+func (r *KubeServiceResolver) Invalidate() {
+	r.mu.Lock()
+	r.cachedAt = time.Time{}
+	r.mu.Unlock()
+	select {
+	case r.changes <- struct{}{}:
+	default:
+	}
+}
+
+// WatchEvents counts the Service/EndpointSlice watch events observed.
+func (r *KubeServiceResolver) WatchEvents() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.watchEvents
+}
+
+// LastWatchEvent reports when the watch last signalled a change.
+func (r *KubeServiceResolver) LastWatchEvent() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastWatchEvent
+}
+
+// SnapshotAge reports how old the authoritative name -> IP snapshot is.
+func (r *KubeServiceResolver) SnapshotAge() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cachedAt.IsZero() {
+		return -1
+	}
+	return time.Since(r.cachedAt)
+}
+
+func (r *KubeServiceResolver) noteWatchEvent() {
+	r.mu.Lock()
+	r.watchEvents++
+	r.lastWatchEvent = time.Now()
+	r.cachedAt = time.Time{}
+	r.mu.Unlock()
+	select {
+	case r.changes <- struct{}{}:
+	default:
 	}
 }
 
@@ -197,7 +278,14 @@ func (r *KubeServiceResolver) Refresh(ctx context.Context) error {
 		r.mu.Unlock()
 		return err
 	}
+	r.mu.Lock()
+	previous := make(map[string][]ServiceTarget, len(r.services))
+	for k, v := range r.services {
+		previous[k] = append([]ServiceTarget(nil), v...)
+	}
+	r.mu.Unlock()
 	out := make(map[string][]ServiceTarget, len(list.Items))
+	partial := false
 	for _, svc := range list.Items {
 		key := svc.Metadata.Namespace + "/" + svc.Metadata.Name
 		ips := svc.Spec.ClusterIPs
@@ -212,24 +300,44 @@ func (r *KubeServiceResolver) Refresh(ctx context.Context) error {
 			if raw == "" || raw == "None" {
 				continue
 			}
-			if v4 := net.ParseIP(raw).To4(); v4 != nil {
-				ip, _ := IPv4(v4.String())
-				targets = append(targets, ServiceTarget{IP: ip})
+			if t, ok := ipToTarget(net.ParseIP(raw), 0); ok {
+				targets = append(targets, t)
 			}
 		}
 		if svc.Spec.ClusterIP == "None" {
 			// Headless Service: DNS returns Pod IPs, so read EndpointSlices
 			// (and the endpoint/target port) instead of a ClusterIP.
 			targets = r.endpointTargets(ctx, svc.Metadata.Namespace, svc.Metadata.Name)
+			if len(targets) == 0 {
+				// A failed EndpointSlice query must not silently drop a
+				// headless Service from the snapshot: keep its last good IPs.
+				targets = previous[key]
+				partial = true
+			}
 		}
 		if len(targets) > 0 {
 			out[key] = targets
 		}
 	}
+	if len(out) == 0 && len(previous) > 0 {
+		err := fmt.Errorf("service snapshot empty; keeping %d last good services", len(previous))
+		r.mu.Lock()
+		r.lastError = err
+		r.cachedAt = time.Time{} // retry on the next Resolve
+		r.mu.Unlock()
+		return err
+	}
 	r.mu.Lock()
 	r.services = out
-	r.cachedAt = time.Now()
-	r.lastError = nil
+	if partial {
+		// Retry the incomplete headless lookups on the next Resolve, but keep
+		// the snapshot we just built so the IPv4/IPv6 trace maps stay usable.
+		r.cachedAt = time.Time{}
+		r.lastError = fmt.Errorf("partial service snapshot (EndpointSlice lookup failed)")
+	} else {
+		r.cachedAt = time.Now()
+		r.lastError = nil
+	}
 	r.mu.Unlock()
 	return nil
 }
@@ -253,11 +361,9 @@ func (r *KubeServiceResolver) endpointTargets(ctx context.Context, namespace, na
 	for _, slice := range list.Items {
 		for _, ep := range slice.Endpoints {
 			for _, addr := range ep.Addresses {
-				ip, _ := IPv4(addr)
-				if ip == 0 {
-					continue
+				if t, ok := ipToTarget(net.ParseIP(addr), port); ok {
+					out = append(out, t)
 				}
-				out = append(out, ServiceTarget{IP: ip, Port: port})
 			}
 		}
 	}
@@ -299,4 +405,90 @@ func (r *KubeServiceResolver) Services() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Watch streams Service and EndpointSlice events until ctx is cancelled. Any
+// ADDED/MODIFIED/DELETED event invalidates the cached snapshot and signals
+// Changes, so a Service recreation (new ClusterIP) or a headless Pod restart
+// (new endpoint IP) is picked up without waiting for the cache TTL. The
+// existing polling TTL remains as a safety net for missed watch events.
+func (r *KubeServiceResolver) Watch(ctx context.Context) {
+	r.mu.Lock()
+	if r.changes == nil {
+		r.changes = make(chan struct{}, 1)
+	}
+	if r.watchClient == nil {
+		r.watchClient = &http.Client{Transport: r.client.Transport}
+	}
+	r.mu.Unlock()
+	paths := []string{
+		"/api/v1/services?watch=true&allowWatchBookmarks=true&timeoutSeconds=300",
+		"/apis/discovery.k8s.io/v1/endpointslices?watch=true&allowWatchBookmarks=true&timeoutSeconds=300",
+	}
+	var wg sync.WaitGroup
+	for _, path := range paths {
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			r.watchLoop(ctx, p)
+		}(path)
+	}
+	wg.Wait()
+}
+
+func (r *KubeServiceResolver) watchLoop(ctx context.Context, path string) {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		err := r.watchOnce(ctx, path)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			log.Printf("kubernetes watch %s: %v (retry in %s)", path, err, backoff)
+		} else {
+			backoff = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 10*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func (r *KubeServiceResolver) watchOnce(ctx context.Context, path string) error {
+	if r.base == "" {
+		return fmt.Errorf("kubernetes API is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+path, nil)
+	if err != nil {
+		return err
+	}
+	if r.token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.token)
+	}
+	resp, err := r.watchClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var ev struct {
+			Type string `json:"type"`
+		}
+		if err := dec.Decode(&ev); err != nil {
+			return err
+		}
+		if ev.Type == "" || ev.Type == "BOOKMARK" {
+			continue
+		}
+		r.noteWatchEvent()
+	}
 }

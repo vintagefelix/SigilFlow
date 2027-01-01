@@ -157,3 +157,17 @@ func mustPort(t *testing.T, s string) int {
 	}
 	return p
 }
+
+func TestDecodeOrigDstValue6(t *testing.T) {
+	// fd00::1 + port 8080 (0x1f90 in bpf_sock_addr.user_port layout).
+	val := make([]byte, 20)
+	val[0], val[15] = 0xfd, 0x01
+	val[16], val[17] = 0x1f, 0x90
+	ip, port, ok := decodeOrigDstValue6(val)
+	if !ok || ip.String() != "fd00::1" || port != 8080 {
+		t.Fatalf("decodeOrigDstValue6 = %v:%d ok=%v", ip, port, ok)
+	}
+	if _, _, ok := decodeOrigDstValue6(make([]byte, 8)); ok {
+		t.Fatal("expected false for short IPv6 value")
+	}
+}

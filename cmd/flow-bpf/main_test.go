@@ -68,3 +68,59 @@ func TestFormatDest(t *testing.T) {
 		t.Fatalf("formatDestPort = %d", got)
 	}
 }
+
+func TestParseStaticTraceTargets(t *testing.T) {
+	got, err := parseStaticTraceTargets("10.1.2.3:8080, [fd00:10:244::5]:18080, [::1]:10000, 10.1.2.3:8080")
+	if err != nil {
+		t.Fatalf("parseStaticTraceTargets: %v", err)
+	}
+	if got.empty() {
+		t.Fatal("expected targets")
+	}
+	if len(got.v4) != 1 || len(got.v6) != 2 {
+		t.Fatalf("V4=%+v V6=%+v, want 1 and 2", got.v4, got.v6)
+	}
+	v4, _ := flowbpf.IPv4("10.1.2.3")
+	if got.v4[0] != (flowbpf.PolicyKey{IP: v4, Port: flowbpf.NetworkPort(8080)}) {
+		t.Fatalf("V4 target = %+v", got.v4[0])
+	}
+	v6a, _ := flowbpf.IPv6("fd00:10:244::5")
+	for _, k := range got.v6 {
+		if k.IP6 == v6a && k.Port != flowbpf.NetworkPort(18080) {
+			t.Fatalf("IPv6 target port = %d", k.Port)
+		}
+	}
+	for _, bad := range []string{"fd00::1:8080", "[fd00::1]:notaport", "[not-an-ip]:80", "10.1.2.3:0"} {
+		if _, err := parseStaticTraceTargets(bad); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
+	}
+	merged := mergeStaticTargets(flowbpf.TraceDestinations{
+		V4: []flowbpf.PolicyKey{{IP: v4, Port: flowbpf.NetworkPort(8080)}},
+		V6: []flowbpf.PolicyKey6{{IP6: v6a, Port: flowbpf.NetworkPort(18080)}},
+	}, got)
+	if len(merged.V4) != 1 || len(merged.V6) != 2 {
+		t.Fatalf("mergeStaticTargets duplicated entries: %+v", merged)
+	}
+}
+
+func TestRenderChurnMetrics(t *testing.T) {
+	if got := renderChurnMetrics(nil, nil); got != "" {
+		t.Fatalf("expected empty output without resolvers, got %q", got)
+	}
+	kube, err := flowbpf.NewKubeServiceResolver(false)
+	if err != nil {
+		t.Fatalf("NewKubeServiceResolver: %v", err)
+	}
+	kube.Invalidate()
+	got := renderChurnMetrics(nil, kube)
+	for _, want := range []string{
+		"sigilflow_bpf_kube_watch_events_total 0\n",
+		"# TYPE sigilflow_bpf_kube_watch_events_total counter\n",
+		"sigilflow_bpf_kube_snapshot_age_seconds ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("renderChurnMetrics missing %q in:\n%s", want, got)
+		}
+	}
+}

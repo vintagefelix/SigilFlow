@@ -132,19 +132,20 @@ func (s *KafkaSink) Publish(ctx context.Context, e TraceEvent) error {
 func (s *KafkaSink) Close() error { return s.writer.Close() }
 
 type LocalAgentConfig struct {
-	ProxyAddr      string // pod-local /output/{tag} L7 proxy; defaults to 127.0.0.1:10000
-	CollectorAddr  string
-	RoutesPath     string // file-based fallback routes
-	Sink           EventSink
-	Recorder       CallRecorder // optional durable work log (PostgreSQL)
-	PollInterval   time.Duration
-	PodName        string
-	ServiceName    string // service name of this Pod; defaults to PodName
-	ConfigURL      string // config center URL; when empty, read CONFIG_CENTER_URL
-	ConfigKey      string // key of the route config in the config center, defaults to routes
-	ConfigCacheDir string // local cache directory for config
-	Transparent    bool   // accept destination-addressed requests redirected by eBPF (no explicit /output/{tag} needed)
-	OrigDstMapPath string // pinned flow-bpf original-destination map (socket cookie -> IP:port)
+	ProxyAddr       string // pod-local /output/{tag} L7 proxy; defaults to 127.0.0.1:10000
+	CollectorAddr   string
+	RoutesPath      string // file-based fallback routes
+	Sink            EventSink
+	Recorder        CallRecorder // optional durable work log (PostgreSQL)
+	PollInterval    time.Duration
+	PodName         string
+	ServiceName     string // service name of this Pod; defaults to PodName
+	ConfigURL       string // config center URL; when empty, read CONFIG_CENTER_URL
+	ConfigKey       string // key of the route config in the config center, defaults to routes
+	ConfigCacheDir  string // local cache directory for config
+	Transparent     bool   // accept destination-addressed requests redirected by eBPF (no explicit /output/{tag} needed)
+	OrigDstMapPath  string // pinned flow-bpf IPv4 original-destination map (socket cookie -> IP:port)
+	OrigDstMap6Path string // pinned flow-bpf IPv6 original-destination map (socket cookie -> IPv6:port)
 }
 
 // LocalAgent runs inside the business Pod: it serves the pod-local /output/{tag}
@@ -377,7 +378,7 @@ func (a *LocalAgent) Run(ctx context.Context) error {
 	proxyMux := http.NewServeMux()
 	proxyMux.HandleFunc("/", proxy.serve)
 	proxyServer := &http.Server{
-		Addr: a.cfg.ProxyAddr,
+		Addr:    a.cfg.ProxyAddr,
 		Handler: proxyMux,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return ContextWithConn(ctx, c)

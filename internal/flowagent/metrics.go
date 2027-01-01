@@ -17,14 +17,14 @@ var latencyBounds = []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10}
 const maxMetricRoutes = 512
 
 type routeMetric struct {
-	total         uint64
-	ok            uint64
-	clientErr     uint64
-	serverErr     uint64
-	transportErr  uint64
-	latencySum    float64
-	latencyCount  uint64
-	buckets       [9]uint64 // matches len(latencyBounds)
+	total        uint64
+	ok           uint64
+	clientErr    uint64
+	serverErr    uint64
+	transportErr uint64
+	latencySum   float64
+	latencyCount uint64
+	buckets      [9]uint64 // matches len(latencyBounds)
 }
 
 // ProxyMetrics holds the Prometheus counters and histogram of the pod-local
@@ -91,13 +91,13 @@ func (m *ProxyMetrics) Observe(tag, target string, status int, dur time.Duration
 	}
 }
 
-func (m *ProxyMetrics) IncRateLimited()  { m.inc(&m.rateLimited) }
-func (m *ProxyMetrics) IncRouteMiss()    { m.inc(&m.routeMiss) }
-func (m *ProxyMetrics) IncRetries()      { m.inc(&m.retries) }
-func (m *ProxyMetrics) IncAllUnhealthy() { m.inc(&m.allUnhealthy) }
+func (m *ProxyMetrics) IncRateLimited()     { m.inc(&m.rateLimited) }
+func (m *ProxyMetrics) IncRouteMiss()       { m.inc(&m.routeMiss) }
+func (m *ProxyMetrics) IncRetries()         { m.inc(&m.retries) }
+func (m *ProxyMetrics) IncAllUnhealthy()    { m.inc(&m.allUnhealthy) }
 func (m *ProxyMetrics) IncCollectorErrors() { m.inc(&m.collectorErrors) }
-func (m *ProxyMetrics) IncSinkErrors()   { m.inc(&m.sinkErrors) }
-func (m *ProxyMetrics) IncRecordErrors() { m.inc(&m.recordErrors) }
+func (m *ProxyMetrics) IncSinkErrors()      { m.inc(&m.sinkErrors) }
+func (m *ProxyMetrics) IncRecordErrors()    { m.inc(&m.recordErrors) }
 
 func (m *ProxyMetrics) inc(c *uint64) {
 	if m == nil {

@@ -12,9 +12,18 @@
 # 127.0.0.1:10000; every other connect goes out directly and is counted as
 # "direct". Service names from routes-k8s are resolved to L4 destinations via
 # the Kubernetes Service/EndpointSlice API (DNS fallback for ExternalName), so
-# headless Services and recreated ClusterIPs stay correct; cgroup/connect4 only
-# ever sees the numeric IP:port. The original destination is saved by socket
-# cookie for flow-agent -transparent. Redirected connects are emitted as bypass
+# headless Services and recreated ClusterIPs stay correct; cgroup/connect4 and
+# cgroup/connect6 only ever see the numeric IP:port. A Kubernetes watch on
+# Services and EndpointSlices invalidates the snapshot on every change, so a
+# Service recreation (new ClusterIP) or headless Pod restart (new endpoint IP)
+# is reconciled into the BPF maps immediately; the 10s snapshot TTL and the
+# -refresh tick are fallbacks. Retired destinations stay in the trace maps for
+# -target-grace to cover applications holding a stale DNS answer.
+# -extra-trace-targets adds operator-pinned L4 destinations (IP:port or
+# [IPv6]:port), useful to exercise connect6 on a single-stack IPv4 cluster:
+#   - -extra-trace-targets=[fd00:10:244::5]:18080
+# The original destination is saved by socket cookie (v4 and v6 pinned maps)
+# for flow-agent -transparent. Redirected connects are emitted as bypass
 # events with Pod attribution on /events.
 #
 # Default mode is observe + selective redirect (-enforce=false -redirect=true
@@ -83,6 +92,8 @@ spec:
         - -selective=true
         - -config-center-url=http://nacos.default.svc.cluster.local:8848/nacos
         - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
+        - -orig-dst-map6=/sys/fs/bpf/sigilflow/orig_dst6
+        - -target-grace=30s
         - -cgroup=/sys/fs/cgroup/kubepods
         - -cgroup-root=/sys/fs/cgroup
         - -host-proc=/host/proc

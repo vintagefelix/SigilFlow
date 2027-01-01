@@ -185,3 +185,50 @@ func TestTraceResolverUsesKubeAPIAndRefreshes(t *testing.T) {
 	}
 	assertHas("10.107.206.200", 8080)
 }
+
+func TestTraceResolverDualStack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/services":
+			_, _ = fmt.Fprint(w, `{"items":[
+			  {"metadata":{"name":"dual-svc","namespace":"default"},"spec":{"clusterIP":"10.107.206.135","clusterIPs":["10.107.206.135","fd00:10:244::5"],"type":"ClusterIP"}},
+			  {"metadata":{"name":"headless-svc","namespace":"default"},"spec":{"clusterIP":"None","clusterIPs":["None"],"type":"ClusterIP"}}
+			]}`)
+		case "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices":
+			_, _ = fmt.Fprint(w, `{"items":[{"endpoints":[{"addresses":["10.1.2.3"]},{"addresses":["fd00:10:244::99"]}],"ports":[{"port":9090}]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	kube := &KubeServiceResolver{namespace: "default", client: srv.Client(), cacheTTL: 0, services: map[string][]ServiceTarget{}}
+	kube.SetAPI(srv.URL, "", nil)
+	r := &TraceResolver{cache: map[string][]ServiceTarget{}, svcResolve: kube}
+	r.services = []TraceService{
+		{Service: "dual-svc.default.svc.cluster.local", Port: 8080},
+		{Service: "headless-svc.default", Port: 8080},
+	}
+	d, err := r.Resolve(context.Background())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(d.V4) != 2 || len(d.V6) != 2 {
+		t.Fatalf("V4=%+v V6=%+v, want 2 each", d.V4, d.V6)
+	}
+	v6A, _ := IPv6("fd00:10:244::5")
+	v6B, _ := IPv6("fd00:10:244::99")
+	want := map[PolicyKey6]bool{
+		{IP6: v6A, Port: NetworkPort(8080)}: true,
+		{IP6: v6B, Port: NetworkPort(9090)}: true,
+	}
+	for _, k := range d.V6 {
+		if !want[k] {
+			t.Fatalf("unexpected IPv6 trace target %+v", k)
+		}
+		delete(want, k)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing IPv6 trace targets: %+v", want)
+	}
+}

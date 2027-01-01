@@ -88,11 +88,11 @@ func (b *tokenBucket) allow() bool {
 
 // proxyRuntime holds the request-path state of the pod-local L7 router.
 type proxyRuntime struct {
-	agent    *LocalAgent
-	client   *http.Client
-	limiter  *tokenBucket
-	trace    *http.Client
-	origDst  OrigDstLookup
+	agent   *LocalAgent
+	client  *http.Client
+	limiter *tokenBucket
+	trace   *http.Client
+	origDst OrigDstLookup
 }
 
 func newProxyRuntime(agent *LocalAgent) *proxyRuntime {
@@ -103,7 +103,7 @@ func newProxyRuntime(agent *LocalAgent) *proxyRuntime {
 		trace:   &http.Client{Timeout: time.Second},
 	}
 	if agent.cfg.Transparent {
-		p.origDst = openOrigDstLookup(agent.cfg.OrigDstMapPath)
+		p.origDst = openOrigDstLookup(agent.cfg.OrigDstMapPath, agent.cfg.OrigDstMap6Path)
 	}
 	return p
 }

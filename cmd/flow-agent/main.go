@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/vintagefelix/sigilflow/internal/pgstore"
 	"github.com/vintagefelix/sigilflow/internal/flowagent"
+	"github.com/vintagefelix/sigilflow/internal/pgstore"
 )
 
 func main() {
@@ -39,7 +39,8 @@ func main() {
 	otelURL := flag.String("otel", "", "optional OTLP/HTTP base URL for span export (e.g. http://otel-collector:4318)")
 	otelService := flag.String("otel-service", "", "service.name reported in OTLP spans (defaults to -service or -pod)")
 	transparent := flag.Bool("transparent", false, "accept destination-addressed requests transparently redirected by flow-bpf")
-	origDstMap := flag.String("orig-dst-map", "/sys/fs/bpf/sigilflow/orig_dst", "pinned flow-bpf original-destination map for -transparent")
+	origDstMap := flag.String("orig-dst-map", "/sys/fs/bpf/sigilflow/orig_dst", "pinned flow-bpf IPv4 original-destination map for -transparent")
+	origDstMap6 := flag.String("orig-dst-map6", "/sys/fs/bpf/sigilflow/orig_dst6", "pinned flow-bpf IPv6 original-destination map (cgroup/connect6) for -transparent")
 	flag.Parse()
 
 	splitCSV := func(raw string) []string {
@@ -89,19 +90,20 @@ func main() {
 	}
 
 	agent, err := flowagent.NewLocalAgent(flowagent.LocalAgentConfig{
-		ProxyAddr:      *proxyAddr,
-		CollectorAddr:  *collectorAddr,
-		RoutesPath:     *routesPath,
-		Sink:           sink,
-		Recorder:       recorder,
-		PollInterval:   *poll,
-		PodName:        *podName,
-		ServiceName:    *serviceName,
-		ConfigURL:      *configURL,
-		ConfigKey:      *configKey,
-		ConfigCacheDir: *configCache,
-		Transparent:    *transparent,
-		OrigDstMapPath: *origDstMap,
+		ProxyAddr:       *proxyAddr,
+		CollectorAddr:   *collectorAddr,
+		RoutesPath:      *routesPath,
+		Sink:            sink,
+		Recorder:        recorder,
+		PollInterval:    *poll,
+		PodName:         *podName,
+		ServiceName:     *serviceName,
+		ConfigURL:       *configURL,
+		ConfigKey:       *configKey,
+		ConfigCacheDir:  *configCache,
+		Transparent:     *transparent,
+		OrigDstMapPath:  *origDstMap,
+		OrigDstMap6Path: *origDstMap6,
 	})
 	if err != nil {
 		log.Fatalf("init local agent: %v", err)

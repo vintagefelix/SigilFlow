@@ -61,6 +61,7 @@ spec:
             - -proxy=:10000
             - -transparent=true
             - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
+            - -orig-dst-map6=/sys/fs/bpf/sigilflow/orig_dst6
             - -collector=127.0.0.1:18081
             - -sink=kafka
             - -kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092

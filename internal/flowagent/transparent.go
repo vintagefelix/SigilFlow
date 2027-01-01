@@ -22,8 +22,9 @@ func ContextWithConn(ctx context.Context, conn net.Conn) context.Context {
 	return context.WithValue(ctx, connCtxKey{}, conn)
 }
 
-// OrigDstLookup reads the original IPv4 destination recorded by flow-bpf's
-// cgroup/connect4 redirect map, keyed by the accepted socket's cookie.
+// OrigDstLookup reads the original IPv4/IPv6 destination recorded by flow-bpf's
+// cgroup/connect4 / cgroup/connect6 redirect maps, keyed by the accepted
+// socket's cookie.
 type OrigDstLookup interface {
 	LookupOrigDst(cookie uint64) (net.IP, uint16, bool)
 	Close() error
@@ -125,7 +126,9 @@ func (p *proxyRuntime) origDstFor(r *http.Request) (net.IP, uint16, bool) {
 	if !ok || conn == nil {
 		return nil, 0, false
 	}
-	sc, ok := conn.(interface{ SyscallConn() (syscallRawConn, error) })
+	sc, ok := conn.(interface {
+		SyscallConn() (syscallRawConn, error)
+	})
 	if !ok {
 		return nil, 0, false
 	}
@@ -181,6 +184,18 @@ func decodeOrigDstValue(b []byte) (net.IP, uint16, bool) {
 	ip := binary.LittleEndian.Uint32(b[0:4])
 	port := binary.LittleEndian.Uint32(b[4:8])
 	addr := net.IPv4(byte(ip), byte(ip>>8), byte(ip>>16), byte(ip>>24))
+	p := uint16(port>>8) | uint16(port&0xff)<<8
+	return addr, p, true
+}
+
+// decodeOrigDstValue6 parses the flowbpf IPv6 value {ip6[16], port u32}
+// written by the cgroup/connect6 program.
+func decodeOrigDstValue6(b []byte) (net.IP, uint16, bool) {
+	if len(b) < 20 {
+		return nil, 0, false
+	}
+	addr := net.IP(append([]byte(nil), b[0:16]...))
+	port := binary.LittleEndian.Uint32(b[16:20])
 	p := uint16(port>>8) | uint16(port&0xff)<<8
 	return addr, p, true
 }

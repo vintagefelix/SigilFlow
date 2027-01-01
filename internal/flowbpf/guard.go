@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,6 +54,14 @@ type PolicyKey struct {
 	Port uint32
 }
 
+// PolicyKey6 is the IPv6 counterpart of PolicyKey: 16 address bytes in network
+// order (bpf_sock_addr.user_ip6) followed by the port in bpf_sock_addr layout.
+// An all-zero IP6 is a wildcard matching any IPv6 destination for that port.
+type PolicyKey6 struct {
+	IP6  [16]byte
+	Port uint32
+}
+
 // IPv4 converts a dotted-quad IPv4 address to the uint32 layout used by
 // bpf_sock_addr.user_ip4 (network byte order in memory on the target CPU).
 func IPv4(s string) (uint32, error) {
@@ -69,6 +78,19 @@ func NetworkPort(port uint16) uint32 {
 	return uint32(port&0xff)<<8 | uint32(port>>8)
 }
 
+// IPv6 converts an address to the 16-byte network-order layout used by
+// bpf_sock_addr.user_ip6. IPv4-mapped forms are rejected so a v4 destination
+// is never accidentally inserted into an IPv6 policy map.
+func IPv6(s string) ([16]byte, error) {
+	var out [16]byte
+	ip := net.ParseIP(strings.TrimSpace(s))
+	if ip == nil || ip.To4() != nil {
+		return out, fmt.Errorf("invalid IPv6 %q", s)
+	}
+	copy(out[:], ip.To16())
+	return out, nil
+}
+
 const (
 	StatAllowed uint32 = 0
 	StatMissed  uint32 = 1
@@ -79,26 +101,38 @@ const (
 
 	// ProxyIP4 is 127.0.0.1 in bpf_sock_addr.user_ip4 layout.
 	ProxyIP4 uint32 = 0x0100007f
+	// ProxyIP6Last is the last word of ::1 in bpf_sock_addr.user_ip6 layout.
+	ProxyIP6Last uint32 = 0x01000000
 	// ProxyPort is 10000 in bpf_sock_addr.user_port layout.
 	ProxyPort uint32 = 0x1027
+
+	Family4 uint32 = 4  // AF_INET
+	Family6 uint32 = 10 // AF_INET6
 
 	CommSize          = 16
 	CgroupStatKeySize = 16 // {cgroup_id u64, result u32, pad u32}
 	CommStatKeySize   = 24 // {comm [16]u8, result u32, pad u32}
-	EventSize         = 40 // {cgroup_id u64, ip u32, port u32, result u32, comm [16]u8, pad u32}
+	EventSize         = 64 // {cgroup_id u64, ip4 u32, port u32, result u32, comm[16], family u32, ip6[16], pad u64}
 	OrigDstValueSize  = 8  // {ip u32, port u32}
+	OrigDst6ValueSize = 20 // {ip6[16], port u32}
+	Policy6KeySize    = 20 // {ip6[16], port u32}
 
-	// BPF stack frame offsets (all relative to R10).
-	offPolicyExact = -8
-	offPolicyWild  = -16
-	offCgroupID    = -24
-	offComm        = -40 // 16 bytes: -40..-25
-	offCgStatKey   = -56 // 16 bytes: -56..-41
-	offCommStatKey = -88 // 24 bytes: -88..-65
-	offCookieKey   = -96
-	offOrigDstVal  = -104
-	offSubjectKind = -116 // u32: 0 = cgroup ID, 1 = comm
-	offInitOne     = -112 // u64: 8-byte aligned initial counter value
+	// BPF stack frame offsets (shared by the connect4 and connect6 programs,
+	// all relative to R10 and 8-byte aligned where DWord accesses are used).
+	offPolicyExact  = -8
+	offPolicyWild   = -16
+	offCgroupID     = -24
+	offComm         = -40 // 16 bytes: -40..-25
+	offCgStatKey    = -56 // 16 bytes: -56..-41
+	offCommStatKey  = -88 // 24 bytes: -88..-65
+	offCookieKey    = -96
+	offOrigDstVal   = -104
+	offSubjectKind  = -116 // u32: 0 = cgroup ID, 1 = comm
+	offInitOne      = -112 // u64: 8-byte aligned initial counter value
+	offPolicy6Exact = -144 // 20 bytes: -144..-125
+	offPolicy6Wild  = -168 // 20 bytes: -168..-149
+	offIP6          = -192 // 16 bytes: -192..-177
+	offOrigDstVal6  = -216 // 20 bytes: -216..-197
 )
 
 // CgroupStatKey identifies a per-cgroup decision counter.
@@ -130,6 +164,8 @@ type BypassEvent struct {
 	Port     uint32
 	Result   uint32
 	Comm     string
+	Family   uint32 // AF_INET (4) or AF_INET6 (10)
+	IP6      net.IP // set for IPv6 connects
 }
 
 // OrigDst records the destination a connect() originally targeted before the
@@ -149,9 +185,11 @@ type Options struct {
 	// TraceTargets seeds flow_trace_policy before the program is attached,
 	// avoiding a startup window where traced calls bypass the sidecar.
 	TraceTargets []PolicyKey
-	MaxCgroups   uint32
-	MaxComm      uint32
-	MaxOrigDst   uint32
+	// TraceTargets6 seeds the IPv6 counterpart used by cgroup/connect6.
+	TraceTargets6 []PolicyKey6
+	MaxCgroups    uint32
+	MaxComm       uint32
+	MaxOrigDst    uint32
 }
 
 func (o Options) withDefaults() Options {
@@ -237,6 +275,37 @@ func OrigDstMapSpec(max uint32) *ebpf.MapSpec {
 	return &ebpf.MapSpec{
 		Name: "flow_orig_dst", Type: ebpf.Hash,
 		KeySize: 8, ValueSize: OrigDstValueSize, MaxEntries: max,
+		Pinning: ebpf.PinByName,
+	}
+}
+
+// Policy6MapSpec / AppPolicy6MapSpec are the IPv6 port-wildcard allowlists.
+func Policy6MapSpec() *ebpf.MapSpec {
+	return &ebpf.MapSpec{
+		Name: "flow_policy6", Type: ebpf.Hash,
+		KeySize: Policy6KeySize, ValueSize: 4, MaxEntries: 64,
+	}
+}
+
+func AppPolicy6MapSpec() *ebpf.MapSpec {
+	return &ebpf.MapSpec{
+		Name: "flow_app_policy6", Type: ebpf.Hash,
+		KeySize: Policy6KeySize, ValueSize: 4, MaxEntries: 64,
+	}
+}
+
+// TracePolicy6MapSpec holds IPv6 destinations that need flow tracing.
+func TracePolicy6MapSpec() *ebpf.MapSpec {
+	return &ebpf.MapSpec{
+		Name: "flow_trace_policy6", Type: ebpf.Hash,
+		KeySize: Policy6KeySize, ValueSize: 4, MaxEntries: 1024,
+	}
+}
+
+func OrigDst6MapSpec(max uint32) *ebpf.MapSpec {
+	return &ebpf.MapSpec{
+		Name: "flow_orig_dst6", Type: ebpf.Hash,
+		KeySize: 8, ValueSize: OrigDst6ValueSize, MaxEntries: max,
 		Pinning: ebpf.PinByName,
 	}
 }
@@ -331,9 +400,11 @@ func incSubjectStats(result uint32, label string) asm.Instructions {
 	}
 }
 
-// emitBypassEvent reserves and submits a ringbuf event for a managed-app bypass.
-func emitBypassEvent(skip string) asm.Instructions {
-	return asm.Instructions{
+// emitBypassEvent reserves and submits a ringbuf event for a managed-app
+// bypass. family identifies the connect4/connect6 program; withIP6 controls
+// whether the 16-byte original destination is copied from the stack slot.
+func emitBypassEvent(skip string, family uint32, withIP6 bool) asm.Instructions {
+	insns := asm.Instructions{
 		asm.LoadMapPtr(asm.R1, 0).WithReference("flow_events"),
 		asm.Mov.Imm(asm.R2, EventSize),
 		asm.Mov.Imm(asm.R3, 0),
@@ -349,12 +420,34 @@ func emitBypassEvent(skip string) asm.Instructions {
 		asm.StoreMem(asm.R0, 20, asm.R3, asm.DWord),
 		asm.LoadMem(asm.R3, asm.R10, offComm+8, asm.DWord),
 		asm.StoreMem(asm.R0, 28, asm.R3, asm.DWord),
-		asm.Mov.Imm(asm.R3, 0),
+		asm.Mov.Imm(asm.R3, imm32(family)),
 		asm.StoreMem(asm.R0, 36, asm.R3, asm.Word),
+		asm.Mov.Imm(asm.R3, 0),
+	}
+	if !withIP6 {
+		// connect4 has no IPv6 destination: zero the stack slot before it is
+		// copied into the event. connect6 must NOT do this - loadDest6() put
+		// the original user_ip6 there, and zeroing it would erase the address.
+		insns = append(asm.Instructions{
+			asm.Mov.Imm(asm.R3, 0),
+			asm.StoreMem(asm.R10, offIP6, asm.R3, asm.DWord),
+			asm.StoreMem(asm.R10, offIP6+8, asm.R3, asm.DWord),
+		}, insns...)
+	}
+	for i := int16(0); i < 16; i += 8 {
+		if withIP6 {
+			insns = append(insns, asm.LoadMem(asm.R3, asm.R10, offIP6+i, asm.DWord))
+		}
+		insns = append(insns, asm.StoreMem(asm.R0, 40+i, asm.R3, asm.DWord))
+	}
+	insns = append(insns,
+		asm.Mov.Imm(asm.R3, 0),
+		asm.StoreMem(asm.R0, 56, asm.R3, asm.DWord),
 		asm.Mov.Reg(asm.R1, asm.R0),
 		asm.Mov.Imm(asm.R2, 0),
 		asm.FnRingbufSubmit.Call(),
-	}
+	)
+	return insns
 }
 
 // checkPolicy emits exact-then-wildcard lookups against the named policy map.
@@ -511,7 +604,7 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	insns = append(insns, incStat(StatBypass, "subj_bypass", "")...)
 	insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("subj_bypass"))
 	insns = append(insns, incSubjectStats(StatBypass, "bypass")...)
-	insns = append(insns, emitBypassEvent("event_done")...)
+	insns = append(insns, emitBypassEvent("event_done", Family4, false)...)
 	if opts.Redirect {
 		insns = append(insns,
 			asm.Mov.Reg(asm.R1, asm.R6).WithSymbol("event_done"),
@@ -545,6 +638,8 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	maps := map[string]*ebpf.MapSpec{
 		"flow_policy":       PolicyMapSpec(),
 		"flow_app_policy":   AppPolicyMapSpec(),
+		"flow_policy6":      Policy6MapSpec(),
+		"flow_app_policy6":  AppPolicy6MapSpec(),
 		"flow_app_cgroup":   AppCgroupMapSpec(opts.MaxCgroups),
 		"flow_app_comm":     AppCommMapSpec(opts.MaxComm),
 		"flow_stats":        StatsMapSpec(),
@@ -554,9 +649,11 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	}
 	if opts.Redirect {
 		maps["flow_orig_dst"] = OrigDstMapSpec(opts.MaxOrigDst)
+		maps["flow_orig_dst6"] = OrigDst6MapSpec(opts.MaxOrigDst)
 	}
 	if opts.Selective {
 		maps["flow_trace_policy"] = TracePolicyMapSpec()
+		maps["flow_trace_policy6"] = TracePolicy6MapSpec()
 	}
 	return &ebpf.CollectionSpec{
 		Maps: maps,
@@ -566,6 +663,13 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 				Type:         ebpf.CGroupSockAddr,
 				AttachType:   ebpf.AttachCGroupInet4Connect,
 				Instructions: insns,
+				License:      "Apache-2.0",
+			},
+			"flow_guard6": {
+				Name:         "flow_guard6",
+				Type:         ebpf.CGroupSockAddr,
+				AttachType:   ebpf.AttachCGroupInet6Connect,
+				Instructions: guard6Instructions(opts),
 				License:      "Apache-2.0",
 			},
 		},
@@ -587,23 +691,30 @@ type eventReader interface {
 	Close() error
 }
 
-// Guard holds one loaded cgroup/connect4 program and its maps.
+// Guard holds the loaded cgroup/connect4 + cgroup/connect6 programs and maps.
 type Guard struct {
-	prog        *ebpf.Program
-	policy      *ebpf.Map
-	appPolicy   *ebpf.Map
-	tracePolicy *ebpf.Map
-	appCgroup   *ebpf.Map
-	appComm     *ebpf.Map
-	stats       *ebpf.Map
-	cgroupStats *ebpf.Map
-	commStats   *ebpf.Map
-	events      *ebpf.Map
-	origDst     *ebpf.Map
-	link        link.Link
-	reader      eventReader
-	numCPU      int
-	pinDir      string
+	prog         *ebpf.Program
+	prog6        *ebpf.Program
+	policy       *ebpf.Map
+	appPolicy    *ebpf.Map
+	policy6      *ebpf.Map
+	appPolicy6   *ebpf.Map
+	tracePolicy  *ebpf.Map
+	tracePolicy6 *ebpf.Map
+	appCgroup    *ebpf.Map
+	appComm      *ebpf.Map
+	stats        *ebpf.Map
+	cgroupStats  *ebpf.Map
+	commStats    *ebpf.Map
+	events       *ebpf.Map
+	origDst      *ebpf.Map
+	origDst6     *ebpf.Map
+	link         link.Link
+	link6        link.Link
+	reader       eventReader
+	numCPU       int
+	pinDir       string
+	pinDir6      string
 }
 
 func Attach(cgroupPath string, enforce bool, allowed []PolicyKey) (*Guard, error) {
@@ -620,32 +731,39 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 	}
 	if opts.Redirect {
 		spec.Maps["flow_orig_dst"].Pinning = ebpf.PinNone
+		spec.Maps["flow_orig_dst6"].Pinning = ebpf.PinNone
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		return nil, fmt.Errorf("load eBPF guard: %w", err)
 	}
 	g := &Guard{
-		prog:        coll.Programs["flow_guard"],
-		policy:      coll.Maps["flow_policy"],
-		appPolicy:   coll.Maps["flow_app_policy"],
-		tracePolicy: coll.Maps["flow_trace_policy"],
-		appCgroup:   coll.Maps["flow_app_cgroup"],
-		appComm:     coll.Maps["flow_app_comm"],
-		stats:       coll.Maps["flow_stats"],
-		cgroupStats: coll.Maps["flow_cgroup_stats"],
-		commStats:   coll.Maps["flow_comm_stats"],
-		events:      coll.Maps["flow_events"],
-		origDst:     coll.Maps["flow_orig_dst"],
+		prog:         coll.Programs["flow_guard"],
+		prog6:        coll.Programs["flow_guard6"],
+		policy:       coll.Maps["flow_policy"],
+		appPolicy:    coll.Maps["flow_app_policy"],
+		policy6:      coll.Maps["flow_policy6"],
+		appPolicy6:   coll.Maps["flow_app_policy6"],
+		tracePolicy:  coll.Maps["flow_trace_policy"],
+		tracePolicy6: coll.Maps["flow_trace_policy6"],
+		appCgroup:    coll.Maps["flow_app_cgroup"],
+		appComm:      coll.Maps["flow_app_comm"],
+		stats:        coll.Maps["flow_stats"],
+		cgroupStats:  coll.Maps["flow_cgroup_stats"],
+		commStats:    coll.Maps["flow_comm_stats"],
+		events:       coll.Maps["flow_events"],
+		origDst:      coll.Maps["flow_orig_dst"],
+		origDst6:     coll.Maps["flow_orig_dst6"],
 	}
 	if n, err := ebpf.PossibleCPU(); err == nil && n > 0 {
 		g.numCPU = n
 	} else {
 		g.numCPU = 1
 	}
-	if g.prog == nil || g.policy == nil || g.appPolicy == nil || g.appCgroup == nil ||
+	if g.prog == nil || g.prog6 == nil || g.policy == nil || g.appPolicy == nil ||
+		g.policy6 == nil || g.appPolicy6 == nil || g.appCgroup == nil ||
 		g.appComm == nil || g.stats == nil || g.cgroupStats == nil || g.commStats == nil || g.events == nil ||
-		(opts.Selective && g.tracePolicy == nil) {
+		(opts.Selective && (g.tracePolicy == nil || g.tracePolicy6 == nil)) {
 		coll.Close()
 		return nil, fmt.Errorf("eBPF collection missing guard program or maps")
 	}
@@ -655,11 +773,24 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 			coll.Close()
 			return nil, fmt.Errorf("put policy %+v: %w", k, err)
 		}
+		// Port-only wildcard entries mirror into the IPv6 allowlist.
+		if k.IP == 0 {
+			if err := g.policy6.Put(PolicyKey6{Port: k.Port}, value); err != nil {
+				coll.Close()
+				return nil, fmt.Errorf("put IPv6 policy %+v: %w", k, err)
+			}
+		}
 	}
 	for _, k := range appAllowed {
 		if err := g.appPolicy.Put(k, value); err != nil {
 			coll.Close()
 			return nil, fmt.Errorf("put app policy %+v: %w", k, err)
+		}
+		if k.IP == 0 {
+			if err := g.appPolicy6.Put(PolicyKey6{Port: k.Port}, value); err != nil {
+				coll.Close()
+				return nil, fmt.Errorf("put IPv6 app policy %+v: %w", k, err)
+			}
 		}
 	}
 	if err := g.SetManagedCgroups(managedCgroups); err != nil {
@@ -671,6 +802,10 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 		return nil, err
 	}
 	if err := g.SetTraceTargets(opts.TraceTargets); err != nil {
+		coll.Close()
+		return nil, err
+	}
+	if err := g.SetTraceTargets6(opts.TraceTargets6); err != nil {
 		coll.Close()
 		return nil, err
 	}
@@ -690,8 +825,25 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 		return nil, fmt.Errorf("attach cgroup/connect4 to %s: %w", cgroupPath, err)
 	}
 	g.link = l
+	l6, err := link.AttachCgroup(link.CgroupOptions{
+		Path:    cgroupPath,
+		Attach:  ebpf.AttachCGroupInet6Connect,
+		Program: g.prog6,
+	})
+	if err != nil {
+		// IPv6 may be disabled in the node's network namespace. Keep the
+		// connect4 guard active; Connect6() reports the degraded state.
+		log.Printf("attach cgroup/connect6 to %s: %v (IPv6 guard disabled)", cgroupPath, err)
+		_ = g.prog6.Close()
+		g.prog6 = nil
+	} else {
+		g.link6 = l6
+	}
 	return g, nil
 }
+
+// Connect6 reports whether the cgroup/connect6 program is attached.
+func (g *Guard) Connect6() bool { return g.link6 != nil }
 
 // SetManagedCgroups replaces the set of cgroup IDs subject to the app policy.
 func (g *Guard) SetManagedCgroups(ids []uint64) error {
@@ -709,16 +861,19 @@ func (g *Guard) SetManagedCgroups(ids []uint64) error {
 	for _, v := range ids {
 		want[v] = true
 	}
-	for old := range existing {
-		if !want[old] {
-			_ = g.appCgroup.Delete(old)
-		}
-	}
+	// Make before break: insert the new IDs first, then remove the stale ones.
+	// Deleting first would open a window where a restarted container is no
+	// longer subject to the app policy.
 	for _, v := range ids {
 		if !existing[v] {
 			if err := g.appCgroup.Put(v, uint32(1)); err != nil {
 				return fmt.Errorf("put managed cgroup %d: %w", v, err)
 			}
+		}
+	}
+	for old := range existing {
+		if !want[old] {
+			_ = g.appCgroup.Delete(old)
 		}
 	}
 	return nil
@@ -745,17 +900,17 @@ func (g *Guard) SetManagedComms(comms [][]byte) error {
 	for _, c := range comms {
 		want[key(c)] = true
 	}
-	for old := range existing {
-		if !want[old] {
-			_ = g.appComm.Delete(old)
-		}
-	}
 	for _, c := range comms {
 		kk := key(c)
 		if !existing[kk] {
 			if err := g.appComm.Put(kk, uint32(1)); err != nil {
 				return fmt.Errorf("put managed comm %q: %w", kk, err)
 			}
+		}
+	}
+	for old := range existing {
+		if !want[old] {
+			_ = g.appComm.Delete(old)
 		}
 	}
 	return nil
@@ -779,16 +934,51 @@ func (g *Guard) SetTraceTargets(keys []PolicyKey) error {
 	for _, v := range keys {
 		want[v] = true
 	}
-	for old := range existing {
-		if !want[old] {
-			_ = g.tracePolicy.Delete(old)
-		}
-	}
+	// Add the new destinations before deleting the retired ones: when a
+	// Service is recreated with a new ClusterIP there must be no interval in
+	// which neither the old nor the new IP is redirected.
 	for _, v := range keys {
 		if !existing[v] {
 			if err := g.tracePolicy.Put(v, uint32(1)); err != nil {
 				return fmt.Errorf("put trace target %+v: %w", v, err)
 			}
+		}
+	}
+	for old := range existing {
+		if !want[old] {
+			_ = g.tracePolicy.Delete(old)
+		}
+	}
+	return nil
+}
+
+// SetTraceTargets6 replaces the IPv6 destinations that must be redirected by
+// the cgroup/connect6 program.
+func (g *Guard) SetTraceTargets6(keys []PolicyKey6) error {
+	if g.tracePolicy6 == nil {
+		return nil
+	}
+	existing := map[PolicyKey6]bool{}
+	iter := g.tracePolicy6.Iterate()
+	var k PolicyKey6
+	var val uint32
+	for iter.Next(&k, &val) {
+		existing[k] = true
+	}
+	want := make(map[PolicyKey6]bool, len(keys))
+	for _, v := range keys {
+		want[v] = true
+	}
+	for _, v := range keys {
+		if !existing[v] {
+			if err := g.tracePolicy6.Put(v, uint32(1)); err != nil {
+				return fmt.Errorf("put IPv6 trace target %+v: %w", v, err)
+			}
+		}
+	}
+	for old := range existing {
+		if !want[old] {
+			_ = g.tracePolicy6.Delete(old)
 		}
 	}
 	return nil
@@ -830,6 +1020,24 @@ func (g *Guard) TraceTargets() ([]PolicyKey, error) {
 	return out, nil
 }
 
+// TraceTargets6 returns the IPv6 destinations currently marked for tracing.
+func (g *Guard) TraceTargets6() ([]PolicyKey6, error) {
+	if g.tracePolicy6 == nil {
+		return nil, nil
+	}
+	var out []PolicyKey6
+	iter := g.tracePolicy6.Iterate()
+	var k PolicyKey6
+	var val uint32
+	for iter.Next(&k, &val) {
+		out = append(out, k)
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("iterate IPv6 trace targets: %w", err)
+	}
+	return out, nil
+}
+
 // PinOrigDst pins the original-destination map to a bpffs path so flow-agent
 // sidecars can look up socket cookies to resolve transparently redirected calls.
 func (g *Guard) PinOrigDst(path string) error {
@@ -844,6 +1052,22 @@ func (g *Guard) PinOrigDst(path string) error {
 		return fmt.Errorf("pin orig_dst map to %s: %w", path, err)
 	}
 	g.pinDir = path
+	return nil
+}
+
+// PinOrigDst6 pins the IPv6 original-destination map used by cgroup/connect6.
+func (g *Guard) PinOrigDst6(path string) error {
+	if g.origDst6 == nil {
+		return fmt.Errorf("redirect mode is disabled")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create bpffs directory for %s: %w", path, err)
+	}
+	_ = os.Remove(path)
+	if err := g.origDst6.Pin(path); err != nil {
+		return fmt.Errorf("pin orig_dst6 map to %s: %w", path, err)
+	}
+	g.pinDir6 = path
 	return nil
 }
 
@@ -947,13 +1171,18 @@ func (g *Guard) ReadBypassEvents(max int) ([]BypassEvent, error) {
 		if len(raw) < EventSize {
 			continue
 		}
-		out = append(out, BypassEvent{
+		ev := BypassEvent{
 			CgroupID: binary.LittleEndian.Uint64(raw[0:8]),
 			IP:       binary.LittleEndian.Uint32(raw[8:12]),
 			Port:     binary.LittleEndian.Uint32(raw[12:16]),
 			Result:   binary.LittleEndian.Uint32(raw[16:20]),
 			Comm:     cstring(raw[20:36]),
-		})
+			Family:   binary.LittleEndian.Uint32(raw[36:40]),
+		}
+		if ev.Family == Family6 {
+			ev.IP6 = net.IP(append([]byte(nil), raw[40:56]...))
+		}
+		out = append(out, ev)
 	}
 	return out, nil
 }
@@ -962,19 +1191,27 @@ func (g *Guard) Close() error {
 	if g.reader != nil {
 		_ = g.reader.Close()
 	}
-	if g.pinDir != "" {
-		_ = os.Remove(g.pinDir)
+	for _, p := range []string{g.pinDir, g.pinDir6} {
+		if p != "" {
+			_ = os.Remove(p)
+		}
 	}
-	if g.link != nil {
-		_ = g.link.Close()
+	for _, l := range []link.Link{g.link, g.link6} {
+		if l != nil {
+			_ = l.Close()
+		}
 	}
-	for _, m := range []*ebpf.Map{g.policy, g.appPolicy, g.tracePolicy, g.appCgroup, g.appComm, g.stats, g.cgroupStats, g.commStats, g.events, g.origDst} {
+	for _, m := range []*ebpf.Map{g.policy, g.appPolicy, g.policy6, g.appPolicy6,
+		g.tracePolicy, g.tracePolicy6, g.appCgroup, g.appComm, g.stats,
+		g.cgroupStats, g.commStats, g.events, g.origDst, g.origDst6} {
 		if m != nil {
 			_ = m.Close()
 		}
 	}
-	if g.prog != nil {
-		_ = g.prog.Close()
+	for _, p := range []*ebpf.Program{g.prog, g.prog6} {
+		if p != nil {
+			_ = p.Close()
+		}
 	}
 	return nil
 }
