@@ -8,12 +8,15 @@
 //
 // The guard is cgroup-aware: connects from Pod containers that run next to a
 // flow-agent sidecar ("managed app cgroups") are checked against a stricter
-// app policy (local proxy + infrastructure only). Any attempt to reach another
-// service directly is counted as a bypass, emitted as a ringbuf event and, in
-// enforce mode, rejected with EPERM. In redirect mode the original destination
-// is recorded by socket cookie and the connect is rewritten to the pod-local
-// proxy address, allowing business code to call downstream services without
-// hardcoding the sidecar address.
+// app policy (local proxy + infrastructure only). In selective mode only the
+// destinations that actually need flow tracing (derived from routes-k8s and
+// loaded into flow_trace_policy) are redirected to the sidecar; every other
+// connect goes out directly. Without selective mode any attempt to reach
+// another service directly is counted as a bypass, emitted as a ringbuf event
+// and, in enforce mode, rejected with EPERM. In redirect mode the original
+// destination is recorded by socket cookie and the connect is rewritten to the
+// pod-local proxy address, allowing business code to call downstream services
+// without hardcoding the sidecar address.
 //
 // Container identity uses bpf_get_current_cgroup_id() when the node exposes
 // distinct cgroup v2 IDs; on runtimes with cgroup namespaces that remap all IDs
@@ -70,6 +73,9 @@ const (
 	StatAllowed uint32 = 0
 	StatMissed  uint32 = 1
 	StatBypass  uint32 = 2
+	// StatDirect counts managed-app connects that need no flow tracing and are
+	// therefore allowed to reach their destination without the sidecar.
+	StatDirect uint32 = 3
 
 	// ProxyIP4 is 127.0.0.1 in bpf_sock_addr.user_ip4 layout.
 	ProxyIP4 uint32 = 0x0100007f
@@ -135,11 +141,17 @@ type OrigDst struct {
 
 // Options configures the cgroup/connect4 guard.
 type Options struct {
-	Enforce    bool
-	Redirect   bool
-	MaxCgroups uint32
-	MaxComm    uint32
-	MaxOrigDst uint32
+	Enforce  bool
+	Redirect bool
+	// Selective redirects only destinations present in flow_trace_policy
+	// (derived from routes-k8s); other managed-app connects go out directly.
+	Selective bool
+	// TraceTargets seeds flow_trace_policy before the program is attached,
+	// avoiding a startup window where traced calls bypass the sidecar.
+	TraceTargets []PolicyKey
+	MaxCgroups   uint32
+	MaxComm      uint32
+	MaxOrigDst   uint32
 }
 
 func (o Options) withDefaults() Options {
@@ -169,6 +181,16 @@ func AppPolicyMapSpec() *ebpf.MapSpec {
 	}
 }
 
+// TracePolicyMapSpec holds the L4 destinations that need flow tracing. The key
+// is {dest IPv4, dest port} in bpf_sock_addr layout; IP == 0 is a wildcard.
+// It is populated from routes-k8s by the node agent, not from a static flag.
+func TracePolicyMapSpec() *ebpf.MapSpec {
+	return &ebpf.MapSpec{
+		Name: "flow_trace_policy", Type: ebpf.Hash,
+		KeySize: 8, ValueSize: 4, MaxEntries: 1024,
+	}
+}
+
 func AppCgroupMapSpec(max uint32) *ebpf.MapSpec {
 	return &ebpf.MapSpec{
 		Name: "flow_app_cgroup", Type: ebpf.Hash,
@@ -186,7 +208,7 @@ func AppCommMapSpec(max uint32) *ebpf.MapSpec {
 func StatsMapSpec() *ebpf.MapSpec {
 	return &ebpf.MapSpec{
 		Name: "flow_stats", Type: ebpf.PerCPUArray,
-		KeySize: 4, ValueSize: 8, MaxEntries: 3,
+		KeySize: 4, ValueSize: 8, MaxEntries: 4,
 	}
 }
 
@@ -385,6 +407,12 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	if opts.Redirect {
 		allowOnBypass = 1
 	}
+	allowOnDirect := int32(1)
+	if opts.Enforce {
+		// Strict mode keeps its "nothing unclassified leaves the container"
+		// meaning: untargeted connects are denied instead of going direct.
+		allowOnDirect = 0
+	}
 
 	insns := asm.Instructions{
 		asm.Mov.Reg(asm.R6, asm.R1),
@@ -438,7 +466,15 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	)
 	insns = append(insns, asm.Ja.Imm(asm.R0, 0, "global_policy").WithSymbol("global_ready"))
 	insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("app_policy"))
-	insns = append(insns, checkPolicy("flow_app_policy", "decision_allowed", "decision_bypass")...)
+	appMiss := "decision_bypass"
+	if opts.Selective {
+		appMiss = "trace_check"
+	}
+	insns = append(insns, checkPolicy("flow_app_policy", "decision_allowed", appMiss)...)
+	if opts.Selective {
+		insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("trace_check"))
+		insns = append(insns, checkPolicy("flow_trace_policy", "decision_bypass", "decision_direct")...)
+	}
 	insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("global_policy"))
 	insns = append(insns, checkPolicy("flow_policy", "decision_allowed", "decision_missed")...)
 
@@ -459,6 +495,17 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 		asm.Mov.Imm(asm.R0, allowOnMiss).WithSymbol("miss_global_done"),
 		asm.Return(),
 	)
+
+	if opts.Selective {
+		insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("decision_direct"))
+		insns = append(insns, incStat(StatDirect, "subj_direct", "")...)
+		insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("subj_direct"))
+		insns = append(insns, incSubjectStats(StatDirect, "direct")...)
+		insns = append(insns,
+			asm.Mov.Imm(asm.R0, allowOnDirect),
+			asm.Return(),
+		)
+	}
 
 	insns = append(insns, asm.Mov.Imm(asm.R0, 0).WithSymbol("decision_bypass"))
 	insns = append(insns, incStat(StatBypass, "subj_bypass", "")...)
@@ -508,6 +555,9 @@ func GuardSpec(opts Options) (*ebpf.CollectionSpec, error) {
 	if opts.Redirect {
 		maps["flow_orig_dst"] = OrigDstMapSpec(opts.MaxOrigDst)
 	}
+	if opts.Selective {
+		maps["flow_trace_policy"] = TracePolicyMapSpec()
+	}
 	return &ebpf.CollectionSpec{
 		Maps: maps,
 		Programs: map[string]*ebpf.ProgramSpec{
@@ -527,6 +577,7 @@ type Stats struct {
 	Allowed uint64
 	Missed  uint64
 	Bypass  uint64
+	Direct  uint64
 }
 
 // eventReader abstracts the platform-specific ringbuf reader.
@@ -541,6 +592,7 @@ type Guard struct {
 	prog        *ebpf.Program
 	policy      *ebpf.Map
 	appPolicy   *ebpf.Map
+	tracePolicy *ebpf.Map
 	appCgroup   *ebpf.Map
 	appComm     *ebpf.Map
 	stats       *ebpf.Map
@@ -577,6 +629,7 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 		prog:        coll.Programs["flow_guard"],
 		policy:      coll.Maps["flow_policy"],
 		appPolicy:   coll.Maps["flow_app_policy"],
+		tracePolicy: coll.Maps["flow_trace_policy"],
 		appCgroup:   coll.Maps["flow_app_cgroup"],
 		appComm:     coll.Maps["flow_app_comm"],
 		stats:       coll.Maps["flow_stats"],
@@ -591,7 +644,8 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 		g.numCPU = 1
 	}
 	if g.prog == nil || g.policy == nil || g.appPolicy == nil || g.appCgroup == nil ||
-		g.appComm == nil || g.stats == nil || g.cgroupStats == nil || g.commStats == nil || g.events == nil {
+		g.appComm == nil || g.stats == nil || g.cgroupStats == nil || g.commStats == nil || g.events == nil ||
+		(opts.Selective && g.tracePolicy == nil) {
 		coll.Close()
 		return nil, fmt.Errorf("eBPF collection missing guard program or maps")
 	}
@@ -613,6 +667,10 @@ func AttachWithOptions(cgroupPath string, opts Options, allowed, appAllowed []Po
 		return nil, err
 	}
 	if err := g.SetManagedComms(managedComms); err != nil {
+		coll.Close()
+		return nil, err
+	}
+	if err := g.SetTraceTargets(opts.TraceTargets); err != nil {
 		coll.Close()
 		return nil, err
 	}
@@ -703,6 +761,75 @@ func (g *Guard) SetManagedComms(comms [][]byte) error {
 	return nil
 }
 
+// SetTraceTargets replaces the set of L4 destinations that must be redirected
+// to the pod-local proxy for flow tracing. Everything else from managed app
+// containers is allowed to connect directly.
+func (g *Guard) SetTraceTargets(keys []PolicyKey) error {
+	if g.tracePolicy == nil {
+		return nil
+	}
+	existing := map[PolicyKey]bool{}
+	iter := g.tracePolicy.Iterate()
+	var k PolicyKey
+	var val uint32
+	for iter.Next(&k, &val) {
+		existing[k] = true
+	}
+	want := make(map[PolicyKey]bool, len(keys))
+	for _, v := range keys {
+		want[v] = true
+	}
+	for old := range existing {
+		if !want[old] {
+			_ = g.tracePolicy.Delete(old)
+		}
+	}
+	for _, v := range keys {
+		if !existing[v] {
+			if err := g.tracePolicy.Put(v, uint32(1)); err != nil {
+				return fmt.Errorf("put trace target %+v: %w", v, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ManagedComms returns the process comms currently subject to the app policy.
+func (g *Guard) ManagedComms() ([]string, error) {
+	if g.appComm == nil {
+		return nil, nil
+	}
+	var out []string
+	iter := g.appComm.Iterate()
+	var k [CommSize]byte
+	var val uint32
+	for iter.Next(&k, &val) {
+		out = append(out, cstring(k[:]))
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("iterate managed comms: %w", err)
+	}
+	return out, nil
+}
+
+// TraceTargets returns the destinations currently marked for flow tracing.
+func (g *Guard) TraceTargets() ([]PolicyKey, error) {
+	if g.tracePolicy == nil {
+		return nil, nil
+	}
+	var out []PolicyKey
+	iter := g.tracePolicy.Iterate()
+	var k PolicyKey
+	var val uint32
+	for iter.Next(&k, &val) {
+		out = append(out, k)
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("iterate trace targets: %w", err)
+	}
+	return out, nil
+}
+
 // PinOrigDst pins the original-destination map to a bpffs path so flow-agent
 // sidecars can look up socket cookies to resolve transparently redirected calls.
 func (g *Guard) PinOrigDst(path string) error {
@@ -736,7 +863,11 @@ func (g *Guard) Stats() (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	return Stats{Allowed: allowed, Missed: missed, Bypass: bypass}, nil
+	direct, err := g.readStat(StatDirect)
+	if err != nil {
+		return Stats{}, err
+	}
+	return Stats{Allowed: allowed, Missed: missed, Bypass: bypass, Direct: direct}, nil
 }
 
 func (g *Guard) readStat(index uint32) (uint64, error) {
@@ -837,7 +968,7 @@ func (g *Guard) Close() error {
 	if g.link != nil {
 		_ = g.link.Close()
 	}
-	for _, m := range []*ebpf.Map{g.policy, g.appPolicy, g.appCgroup, g.appComm, g.stats, g.cgroupStats, g.commStats, g.events, g.origDst} {
+	for _, m := range []*ebpf.Map{g.policy, g.appPolicy, g.tracePolicy, g.appCgroup, g.appComm, g.stats, g.cgroupStats, g.commStats, g.events, g.origDst} {
 		if m != nil {
 			_ = m.Close()
 		}

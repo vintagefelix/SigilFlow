@@ -47,6 +47,9 @@ func TestGuardSpec(t *testing.T) {
 		{Enforce: true, Redirect: false},
 		{Enforce: false, Redirect: true},
 		{Enforce: true, Redirect: true},
+		{Enforce: false, Redirect: true, Selective: true},
+		{Enforce: true, Redirect: true, Selective: true},
+		{Enforce: false, Redirect: false, Selective: true},
 	} {
 		spec, err := GuardSpec(opts)
 		if err != nil {
@@ -75,14 +78,25 @@ func TestGuardSpec(t *testing.T) {
 			}
 		}
 		wantMaps := map[string]func(*ebpf.MapSpec) bool{
-			"flow_policy":       func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
-			"flow_app_policy":   func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
-			"flow_app_cgroup":   func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
-			"flow_app_comm":     func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == CommSize && m.ValueSize == 4 },
-			"flow_comm_stats":   func(m *ebpf.MapSpec) bool { return m.Type == ebpf.PerCPUHash && m.KeySize == CommStatKeySize && m.ValueSize == 8 },
-			"flow_events":       func(m *ebpf.MapSpec) bool { return m.Type == ebpf.RingBuf && m.MaxEntries >= EventSize },
-			"flow_cgroup_stats": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.PerCPUHash && m.KeySize == CgroupStatKeySize && m.ValueSize == 8 },
-			"flow_stats":        func(m *ebpf.MapSpec) bool { return m.Type == ebpf.PerCPUArray && m.KeySize == 4 && m.ValueSize == 8 && m.MaxEntries == 3 },
+			"flow_policy":     func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
+			"flow_app_policy": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
+			"flow_app_cgroup": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 },
+			"flow_app_comm":   func(m *ebpf.MapSpec) bool { return m.Type == ebpf.Hash && m.KeySize == CommSize && m.ValueSize == 4 },
+			"flow_comm_stats": func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.PerCPUHash && m.KeySize == CommStatKeySize && m.ValueSize == 8
+			},
+			"flow_events": func(m *ebpf.MapSpec) bool { return m.Type == ebpf.RingBuf && m.MaxEntries >= EventSize },
+			"flow_cgroup_stats": func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.PerCPUHash && m.KeySize == CgroupStatKeySize && m.ValueSize == 8
+			},
+			"flow_stats": func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.PerCPUArray && m.KeySize == 4 && m.ValueSize == 8 && m.MaxEntries == 4
+			},
+		}
+		if opts.Selective {
+			wantMaps["flow_trace_policy"] = func(m *ebpf.MapSpec) bool {
+				return m.Type == ebpf.Hash && m.KeySize == 8 && m.ValueSize == 4 && m.MaxEntries >= 256
+			}
 		}
 		if opts.Redirect {
 			wantMaps["flow_orig_dst"] = func(m *ebpf.MapSpec) bool {
@@ -102,6 +116,14 @@ func TestGuardSpec(t *testing.T) {
 			t.Fatalf("invalid BPF jump labels: %v", err)
 		}
 		refs := prog.Instructions.ReferenceOffsets()
+		if opts.Selective {
+			if len(refs["flow_trace_policy"]) == 0 {
+				t.Fatal("missing flow_trace_policy reference in selective mode")
+			}
+			if _, ok := symbols["decision_direct"]; !ok {
+				t.Fatal("missing decision_direct label in selective mode")
+			}
+		}
 		for _, name := range []string{"flow_policy", "flow_app_policy", "flow_app_cgroup", "flow_app_comm", "flow_stats", "flow_cgroup_stats", "flow_comm_stats", "flow_events"} {
 			if len(refs[name]) == 0 {
 				t.Fatalf("missing map reference to %s", name)
@@ -151,6 +173,9 @@ func TestGuardSpecReachable(t *testing.T) {
 		{Enforce: true, Redirect: false},
 		{Enforce: false, Redirect: true},
 		{Enforce: true, Redirect: true},
+		{Enforce: false, Redirect: true, Selective: true},
+		{Enforce: true, Redirect: true, Selective: true},
+		{Enforce: false, Redirect: false, Selective: true},
 	} {
 		spec, err := GuardSpec(opts)
 		if err != nil {

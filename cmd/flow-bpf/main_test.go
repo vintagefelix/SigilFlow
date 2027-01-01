@@ -38,7 +38,7 @@ func TestParsePorts(t *testing.T) {
 }
 
 func TestRenderPrometheus(t *testing.T) {
-	stats := flowbpf.Stats{Allowed: 12, Missed: 3, Bypass: 2}
+	stats := flowbpf.Stats{Allowed: 12, Missed: 3, Bypass: 2, Direct: 7}
 	subjects := map[flowbpf.SubjectKey]uint64{
 		{Comm: "listen", Result: flowbpf.StatAllowed}: 10,
 		{Comm: "listen", Result: flowbpf.StatBypass}:  2,
@@ -49,6 +49,7 @@ func TestRenderPrometheus(t *testing.T) {
 		"sigilflow_bpf_connects_total{result=\"allowed\"} 12\n",
 		"sigilflow_bpf_connects_total{result=\"missed\"} 3\n",
 		"sigilflow_bpf_connects_total{result=\"bypass\"} 2\n",
+		"sigilflow_bpf_connects_total{result=\"direct\"} 7\n",
 		"sigilflow_bpf_pod_connects_total{namespace=\"unknown\",pod=\"unknown\",container=\"\",result=\"allowed\",comm=\"listen\"} 10\n",
 		"sigilflow_bpf_pod_connects_total{namespace=\"unknown\",pod=\"unknown\",container=\"\",result=\"bypass\",comm=\"listen\"} 2\n",
 		"sigilflow_bpf_pod_connects_total{namespace=\"unknown\",pod=\"unknown\",container=\"\",result=\"missed\",cgroup_id=\"99\"} 3\n",

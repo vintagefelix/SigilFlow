@@ -5,14 +5,17 @@
 # (kernel >= 5.10, cgroup v2, BPF).
 #
 # Each business container in a Pod that runs a flow-agent sidecar is tracked by
-# its cgroup v2 ID. Its outbound TCP connects are checked against a strict app
-# allowlist (pod-local proxy, DNS, config center, Kafka). Any direct connect to
-# another service is recorded as a bypass with Pod attribution and, with
-# -redirect=true, transparently rewritten to 127.0.0.1:10000 while the original
-# destination is saved by socket cookie for flow-agent -transparent.
+# its cgroup v2 ID (or by process comm when the runtime remaps cgroup IDs). Its
+# outbound TCP connects are checked against a strict app allowlist (pod-local
+# proxy, DNS, config center, Kafka). With -selective=true only destinations
+# derived from routes-k8s (flow-tracing targets) are transparently rewritten to
+# 127.0.0.1:10000; every other connect goes out directly and is counted as
+# "direct". The original destination is saved by socket cookie for
+# flow-agent -transparent. Redirected connects are emitted as bypass events
+# with Pod attribution on /events.
 #
-# Default mode is observe + redirect (-enforce=false -redirect=true); set
-# -enforce=true to reject policy misses with EPERM.
+# Default mode is observe + selective redirect (-enforce=false -redirect=true
+# -selective=true); set -enforce=true to also deny unclassified connects.
 # Deploy only after confirming the node kernel and cgroup version:
 #   kubectl apply -f demo/k8s/flow-bpf.yaml
 apiVersion: v1
@@ -71,6 +74,8 @@ spec:
         - -health=:18082
         - -enforce=false
         - -redirect=true
+        - -selective=true
+        - -config-center-url=http://nacos.default.svc.cluster.local:8848/nacos
         - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
         - -cgroup=/sys/fs/cgroup/kubepods
         - -cgroup-root=/sys/fs/cgroup
@@ -78,6 +83,11 @@ spec:
         - -pod-attribution=true
         - -allow-ports=53,80,443,5432,8080,8848,9092,10000,18081,18090,30190
         - -app-allow-ports=53,8848,18070,9092
+        env:
+        - name: CONFIG_CENTER_BACKEND
+          value: nacos
+        - name: NACOS_GROUP
+          value: DEFAULT_GROUP
         securityContext:
           privileged: true
           capabilities:

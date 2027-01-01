@@ -4,8 +4,10 @@
 // flow-bpf is an optional node-level agent that attaches the cgroup/connect4
 // eBPF guard to the Kubernetes pods cgroup. It enforces (or observes) that
 // business containers in Pods with a flow-agent sidecar reach downstream
-// services only through the pod-local proxy, and exports per-Pod attribution
-// metrics. It is not required for the /output/{tag} data plane: the Go
+// services through the pod-local proxy. In selective mode only destinations
+// derived from routes-k8s are redirected; other connects go out directly.
+// It exports per-Pod attribution metrics. It is not required for the
+// /output/{tag} data plane: the Go
 // flow-agent proxy works everywhere, including macOS Docker Desktop's Linux VM.
 package main
 
@@ -26,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vintagefelix/sigilflow/internal/configcenter"
 	"github.com/vintagefelix/sigilflow/internal/flowbpf"
 )
 
@@ -112,6 +115,7 @@ func renderPrometheus(s flowbpf.Stats, subjects map[flowbpf.SubjectKey]uint64, r
 	fmt.Fprintf(&b, "sigilflow_bpf_connects_total{result=\"allowed\"} %d\n", s.Allowed)
 	fmt.Fprintf(&b, "sigilflow_bpf_connects_total{result=\"missed\"} %d\n", s.Missed)
 	fmt.Fprintf(&b, "sigilflow_bpf_connects_total{result=\"bypass\"} %d\n", s.Bypass)
+	fmt.Fprintf(&b, "sigilflow_bpf_connects_total{result=\"direct\"} %d\n", s.Direct)
 	b.WriteString("# HELP sigilflow_bpf_pod_connects_total TCP connect() decisions attributed to a Pod container.\n")
 	b.WriteString("# TYPE sigilflow_bpf_pod_connects_total counter\n")
 	type line struct {
@@ -145,6 +149,8 @@ func renderPrometheus(s flowbpf.Stats, subjects map[flowbpf.SubjectKey]uint64, r
 			result = "missed"
 		case flowbpf.StatBypass:
 			result = "bypass"
+		case flowbpf.StatDirect:
+			result = "direct"
 		}
 		label := fmt.Sprintf("namespace=\"%s\",pod=\"%s\",container=\"%s\",result=\"%s\"%s",
 			escapeLabel(ns), escapeLabel(pod), escapeLabel(container), result, extra)
@@ -184,6 +190,9 @@ func main() {
 	allow := flag.String("allow-ports", "53,80,443,5432,8080,8848,9092,10000,18081,18090,30190", "comma-separated global TCP ports or IP:port pairs to allow")
 	appAllow := flag.String("app-allow-ports", "53,8848,18070,9092", "comma-separated TCP ports or IP:port pairs allowed for managed app containers")
 	redirect := flag.Bool("redirect", false, "transparently rewrite managed-app bypass connects to the local proxy and record original destinations")
+	selective := flag.Bool("selective", false, "redirect only destinations derived from routes-k8s; other managed-app connects go direct")
+	configURL := flag.String("config-center-url", "", "config center base URL serving routes-k8s (required by -selective)")
+	configBackend := flag.String("config-backend", "", "config center backend: builtin/http or nacos (defaults to CONFIG_CENTER_BACKEND or builtin)")
 	origDstMap := flag.String("orig-dst-map", "/sys/fs/bpf/sigilflow/orig_dst", "bpffs path to pin the socket-cookie original-destination map when -redirect is set")
 	cgroupRoot := flag.String("cgroup-root", "/sys/fs/cgroup", "host cgroup v2 root used for cgroup ID to Pod resolution")
 	hostProc := flag.String("host-proc", "/host/proc", "host /proc mount used to read container process comms")
@@ -225,8 +234,55 @@ func main() {
 	appPolicy = append(appPolicy,
 		flowbpf.PolicyKey{IP: flowbpf.ProxyIP4, Port: flowbpf.ProxyPort},
 	)
-	opts := flowbpf.Options{Enforce: *enforce, Redirect: *redirect}
-	guard, err := flowbpf.AttachWithOptions(cgroupPath, opts, policy, appPolicy, nil, nil)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	var resolver *flowbpf.CgroupResolver
+	var initialCgroups []uint64
+	var initialComms [][]byte
+	if *attr {
+		var err error
+		resolver, err = flowbpf.NewCgroupResolver(*cgroupRoot, true)
+		if err != nil {
+			log.Printf("Pod attribution disabled: %v", err)
+			resolver = nil
+		} else {
+			resolver.SetHostProc(*hostProc)
+			if err := resolver.Refresh(); err != nil {
+				log.Printf("initial cgroup/Pod mapping: %v", err)
+			}
+			initialCgroups = resolver.ManagedCgroupIDs()
+			initialComms = resolver.ManagedComms()
+		}
+	}
+
+	// Resolve the trace destination set before attaching the program so the
+	// guard never starts with an empty map and silently lets traced calls
+	// bypass the sidecar.
+	var traceResolver *flowbpf.TraceResolver
+	var initialTargets []flowbpf.PolicyKey
+	if *selective {
+		if *configURL == "" {
+			log.Fatal("-selective requires -config-center-url (the routes-k8s source)")
+		}
+		traceResolver = flowbpf.NewTraceResolver(configcenter.ClientConfig{
+			URL:         *configURL,
+			BackendKind: *configBackend,
+		})
+		go traceResolver.Watch(ctx)
+		var err error
+		initialTargets, err = traceResolver.Targets(ctx)
+		if err != nil {
+			log.Printf("initial trace targets unavailable: %v", err)
+			initialTargets = nil
+		}
+	}
+
+	opts := flowbpf.Options{
+		Enforce: *enforce, Redirect: *redirect, Selective: *selective,
+		TraceTargets: initialTargets,
+	}
+	guard, err := flowbpf.AttachWithOptions(cgroupPath, opts, policy, appPolicy, initialCgroups, initialComms)
 	if err != nil {
 		log.Fatalf("attach eBPF guard: %v", err)
 	}
@@ -237,23 +293,20 @@ func main() {
 		}
 		log.Printf("pinned original destination map to %s", *origDstMap)
 	}
-	log.Printf("attached cgroup/connect4 guard to %s (enforce=%v redirect=%v global=%s app=%s)",
-		cgroupPath, *enforce, *redirect, *allow, *appAllow)
-
-	var resolver *flowbpf.CgroupResolver
-	if *attr {
-		resolver, err = flowbpf.NewCgroupResolver(*cgroupRoot, true)
-		if err != nil {
-			log.Printf("Pod attribution disabled: %v", err)
-			resolver = nil
-		} else {
-			resolver.SetHostProc(*hostProc)
-		}
-	}
+	log.Printf("attached cgroup/connect4 guard to %s (enforce=%v redirect=%v selective=%v trace_targets=%d global=%s app=%s)",
+		cgroupPath, *enforce, *redirect, *selective, len(initialTargets), *allow, *appAllow)
 
 	var eventMu sync.Mutex
 	var recent []eventView
 	refreshManaged := func() {
+		if traceResolver != nil {
+			targets, err := traceResolver.Targets(ctx)
+			if err != nil {
+				log.Printf("resolve trace targets: %v", err)
+			} else if err := guard.SetTraceTargets(targets); err != nil {
+				log.Printf("update trace targets: %v", err)
+			}
+		}
 		if resolver == nil {
 			return
 		}
@@ -316,8 +369,14 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"status":"ok","guard":"cgroup/connect4","allowed":%d,"missed":%d,"bypass":%d,"enforce":%v,"redirect":%v}`,
-			stats.Allowed, stats.Missed, stats.Bypass, *enforce, *redirect)
+		targets, err := guard.TraceTargets()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":"ok","guard":"cgroup/connect4","allowed":%d,"missed":%d,"bypass":%d,"direct":%d,"enforce":%v,"redirect":%v,"selective":%v,"trace_targets":%d}`,
+			stats.Allowed, stats.Missed, stats.Bypass, stats.Direct, *enforce, *redirect, *selective, len(targets))
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		stats, err := guard.Stats()
@@ -333,6 +392,35 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = w.Write([]byte(renderPrometheus(stats, subjects, resolver)))
 	})
+	mux.HandleFunc("GET /debug", func(w http.ResponseWriter, _ *http.Request) {
+		comms, err := guard.ManagedComms()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		targets, err := guard.TraceTargets()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"managed_comms": comms, "trace_targets": len(targets)})
+	})
+	mux.HandleFunc("GET /targets", func(w http.ResponseWriter, _ *http.Request) {
+		targets, err := guard.TraceTargets()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		out := make([]map[string]any, 0, len(targets))
+		for _, k := range targets {
+			out = append(out, map[string]any{
+				"dest_ip": formatDestIP(k.IP), "dest_port": formatDestPort(k.Port),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, _ *http.Request) {
 		eventMu.Lock()
 		out := append([]eventView(nil), recent...)
@@ -341,8 +429,6 @@ func main() {
 		_ = json.NewEncoder(w).Encode(out)
 	})
 	srv := &http.Server{Addr: *health, Handler: mux}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	go func() {
 		<-ctx.Done()
 		_ = srv.Shutdown(context.Background())
