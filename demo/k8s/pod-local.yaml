@@ -138,6 +138,7 @@ spec:
         - -kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
         - -kafka-topic=flow-trace-events
         - -pod=order-app
+        - -service=order-app
         - -poll=3s
         volumeMounts:
         - name: routes
