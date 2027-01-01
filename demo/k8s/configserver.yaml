@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
       - name: configcenter
-        image: sigilflow:1.4.8
+        image: sigilflow:1.5.0
         imagePullPolicy: IfNotPresent
         command: ["/configserver"]
         args: ["-addr=:18070", "-seed=/etc/configcenter/seed.json", "-state=/var/lib/configcenter/state.json", "-wait=30s"]

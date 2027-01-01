@@ -15,6 +15,7 @@ import (
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP listen address")
 	proxy := flag.String("proxy", "http://127.0.0.1:10000", "base URL of the pod-local /output proxy endpoint")
+	transparent := flag.Bool("transparent", false, "emit destination-addressed calls intercepted by flow-bpf instead of /output/{tag}")
 	name := flag.String("name", "", "display name in logs")
 	configURL := flag.String("config-url", "", "config center base URL (falls back to CONFIG_CENTER_URL)")
 	configKey := flag.String("config-key", "listen", "config key in the config center")
@@ -25,6 +26,7 @@ func main() {
 	svc, err := demosvc.NewListen(demosvc.Config{
 		Addr:           *addr,
 		ProxyEndpoint:  *proxy,
+		Transparent:    *transparent,
 		Name:           *name,
 		ConfigURL:      *configURL,
 		ConfigKey:      *configKey,

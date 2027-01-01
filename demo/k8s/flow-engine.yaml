@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: flow-engine
-          image: sigilflow:1.4.8
+          image: sigilflow:1.5.0
           imagePullPolicy: IfNotPresent
           command: ["/flow-engine"]
           args:

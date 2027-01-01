@@ -223,3 +223,40 @@ func TestNewTransactionID(t *testing.T) {
 		t.Fatalf("NewTransactionID() = %q", id)
 	}
 }
+
+type staticResolver map[string]string
+
+func (r staticResolver) Resolve(tag string) (string, bool) {
+	u, ok := r[tag]
+	return u, ok
+}
+
+func TestOutputWithResolverCallsDownstreamDirectly(t *testing.T) {
+	var gotPath, gotTag string
+	var gotHeader http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotTag = r.Header.Get(HeaderFlowTag)
+		gotHeader = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := NewWithTimeout("http://127.0.0.1:10000", time.Second)
+	c.Resolver = staticResolver{"info": srv.URL + "/processInfo"}
+	resp, err := c.Output(Context{TaskID: "t1", SpanID: "s1"}, "info", []byte(`{}`), http.Header{
+		HeaderFlowTag: []string{"forged"},
+	})
+	if err != nil {
+		t.Fatalf("Output: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotPath != "/processInfo" {
+		t.Fatalf("path = %q, want /processInfo", gotPath)
+	}
+	if gotTag != "info" {
+		t.Fatalf("x-flow-tag = %q, want info", gotTag)
+	}
+	if gotHeader.Get(HeaderTaskID) != "t1" || gotHeader.Get(HeaderParentSpanID) != "s1" {
+		t.Fatalf("missing flow headers: %v", gotHeader)
+	}
+}

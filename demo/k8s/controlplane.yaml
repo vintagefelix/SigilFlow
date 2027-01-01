@@ -129,7 +129,7 @@ spec:
           mountPath: /data
       containers:
       - name: controlplane
-        image: sigilflow:1.4.8
+        image: sigilflow:1.5.0
         args:
         - -rest=:18080
         - -store=/data/routes.json

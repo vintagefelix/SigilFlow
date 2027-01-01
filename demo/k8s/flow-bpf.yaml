@@ -1,14 +1,47 @@
 # Author: Felix Wu
 # Copyright 2026 Felix Wu
 # SPDX-License-Identifier: Apache-2.0
-# Optional L4 egress guard on Linux nodes (kernel >= 5.10, cgroup v2, BPF).
-# This DaemonSet is NOT required for the /output/{tag} data plane: the Go
-# flow-agent proxy in every business Pod provides routing, capture, redaction
-# and reporting on Linux and macOS (Docker Desktop's Linux VM) alike.
+# Optional cgroup-aware eBPF data-plane guard on Linux nodes
+# (kernel >= 5.10, cgroup v2, BPF).
+#
+# Each business container in a Pod that runs a flow-agent sidecar is tracked by
+# its cgroup v2 ID. Its outbound TCP connects are checked against a strict app
+# allowlist (pod-local proxy, DNS, config center, Kafka). Any direct connect to
+# another service is recorded as a bypass with Pod attribution and, with
+# -redirect=true, transparently rewritten to 127.0.0.1:10000 while the original
+# destination is saved by socket cookie for flow-agent -transparent.
+#
+# Default mode is observe + redirect (-enforce=false -redirect=true); set
+# -enforce=true to reject policy misses with EPERM.
 # Deploy only after confirming the node kernel and cgroup version:
 #   kubectl apply -f demo/k8s/flow-bpf.yaml
-# Default mode is observe (-enforce=false); set -enforce=true to reject
-# outbound TCP connections to destinations not in -allow-ports.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flow-bpf
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flow-bpf-pod-reader
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: flow-bpf-pod-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: flow-bpf-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: flow-bpf
+  namespace: default
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -24,19 +57,27 @@ spec:
       labels:
         app: flow-bpf
     spec:
+      serviceAccountName: flow-bpf
       nodeSelector:
         kubernetes.io/os: linux
       tolerations:
       - operator: Exists
       containers:
       - name: flow-bpf
-        image: sigilflow:1.4.8
+        image: sigilflow:1.5.0
         imagePullPolicy: IfNotPresent
         command: ["/flow-bpf"]
         args:
         - -health=:18082
         - -enforce=false
+        - -redirect=true
+        - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
+        - -cgroup=/sys/fs/cgroup/kubepods
+        - -cgroup-root=/sys/fs/cgroup
+        - -host-proc=/host/proc
+        - -pod-attribution=true
         - -allow-ports=53,80,443,5432,8080,8848,9092,10000,18081,18090,30190
+        - -app-allow-ports=53,8848,18070,9092
         securityContext:
           privileged: true
           capabilities:
@@ -63,6 +104,9 @@ spec:
           readOnly: true
         - name: bpffs
           mountPath: /sys/fs/bpf
+        - name: host-proc
+          mountPath: /host/proc
+          readOnly: true
       volumes:
       - name: cgroup
         hostPath:
@@ -71,4 +115,8 @@ spec:
       - name: bpffs
         hostPath:
           path: /sys/fs/bpf
+          type: Directory
+      - name: host-proc
+        hostPath:
+          path: /proc
           type: Directory

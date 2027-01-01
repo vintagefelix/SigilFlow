@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -81,7 +82,8 @@ func RunKafka(ctx context.Context, cfg KafkaConfig, store *Store, onEvent ...fun
 // awaitDecisionHooks retries durable acceptance hooks until they succeed or
 // the caller shuts down. The Kafka offset is committed only after every hook
 // returns nil, so a PostgreSQL outage stalls consumption on the current
-// message without skipping it.
+// message without skipping it. Permanent validation errors are skipped so one
+// malformed event cannot stall the entire partition forever.
 func awaitDecisionHooks(ctx context.Context, hooks []func(flowagent.TraceEvent) error, e flowagent.TraceEvent) bool {
 	delay := 500 * time.Millisecond
 	for {
@@ -96,6 +98,10 @@ func awaitDecisionHooks(ctx context.Context, hooks []func(flowagent.TraceEvent) 
 			}
 		}
 		if lastErr == nil {
+			return true
+		}
+		if errors.Is(lastErr, ErrInvalidTraceEvent) {
+			log.Printf("skip invalid trace event taskid=%q spanid=%q tag=%q: %v", e.TaskID, e.SpanID, e.Tag, lastErr)
 			return true
 		}
 		log.Printf("durable decision hook failed (will retry in %s): %v", delay, lastErr)

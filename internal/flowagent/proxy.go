@@ -88,31 +88,54 @@ func (b *tokenBucket) allow() bool {
 
 // proxyRuntime holds the request-path state of the pod-local L7 router.
 type proxyRuntime struct {
-	agent  *LocalAgent
-	client *http.Client
-	limiter *tokenBucket
-	trace  *http.Client
+	agent    *LocalAgent
+	client   *http.Client
+	limiter  *tokenBucket
+	trace    *http.Client
+	origDst  OrigDstLookup
 }
 
 func newProxyRuntime(agent *LocalAgent) *proxyRuntime {
-	return &proxyRuntime{
+	p := &proxyRuntime{
 		agent:   agent,
 		client:  &http.Client{},
 		limiter: newTokenBucket(LocalRateLimitPerSecond()),
 		trace:   &http.Client{Timeout: time.Second},
 	}
+	if agent.cfg.Transparent {
+		p.origDst = openOrigDstLookup(agent.cfg.OrigDstMapPath)
+	}
+	return p
 }
 
-// serve implements the pod-local /output/{tag} contract:
+// serve implements the pod-local /output/{tag} contract, and in transparent
+// mode also accepts destination-addressed requests redirected by flow-bpf:
 //  1. Resolve the tag against the hot-reloaded route table (conditions, then weights).
 //  2. Rewrite the path, apply timeout/retries, and forward to the selected target.
 //  3. Report request and response TraceEvents synchronously to the in-Pod collector.
 func (p *proxyRuntime) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	if !strings.HasPrefix(r.URL.Path, OutputPrefix) {
+	tag := ""
+	suffix := ""
+	if strings.HasPrefix(r.URL.Path, OutputPrefix) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, OutputPrefix)
+		tag = strings.Split(rest, "/")[0]
+		suffix = strings.TrimPrefix(rest, tag)
+		if tag == "" {
+			http.NotFound(w, r)
+			return
+		}
+	} else if p.agent.cfg.Transparent {
+		var ok bool
+		tag, suffix, ok = p.resolveTransparent(r)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+	} else {
 		http.NotFound(w, r)
 		return
 	}
@@ -121,13 +144,17 @@ func (p *proxyRuntime) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "local output rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, OutputPrefix)
-	tag := strings.Split(rest, "/")[0]
-	if tag == "" {
-		http.NotFound(w, r)
+
+	// Transparent requests whose route cannot be resolved are forwarded to
+	// their original destination while still emitting trace events.
+	if tag == "passthrough" {
+		p.servePassthrough(w, r)
 		return
 	}
+	p.serveTag(w, r, tag, suffix)
+}
 
+func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suffix string) {
 	route, ok := p.agent.lookupRoute(tag)
 	if !ok || len(route.Targets) == 0 {
 		p.agent.proxyMetrics().IncRouteMiss()
@@ -177,7 +204,7 @@ func (p *proxyRuntime) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	targetPath := target.Rewrite + strings.TrimPrefix(r.URL.Path, OutputPrefix+tag)
+	targetPath := target.Rewrite + suffix
 	if targetPath == "" {
 		targetPath = "/"
 	}

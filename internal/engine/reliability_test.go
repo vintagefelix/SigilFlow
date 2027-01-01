@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -42,6 +43,22 @@ func TestAwaitDecisionHooksRetriesTransientFailures(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("hook calls = %d, want 3", calls)
+	}
+}
+
+func TestAwaitDecisionHooksSkipsInvalidEvent(t *testing.T) {
+	calls := 0
+	hooks := []func(flowagent.TraceEvent) error{
+		func(flowagent.TraceEvent) error {
+			calls++
+			return fmt.Errorf("%w", ErrInvalidTraceEvent)
+		},
+	}
+	if !awaitDecisionHooks(context.Background(), hooks, flowagent.TraceEvent{}) {
+		t.Fatal("awaitDecisionHooks did not acknowledge a permanently invalid event")
+	}
+	if calls != 1 {
+		t.Fatalf("hook calls = %d, want 1 (no infinite retry)", calls)
 	}
 }
 

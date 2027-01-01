@@ -128,11 +128,13 @@ spec:
 
       # Pod-local Go L7 router: serves /output/{tag} on :10000 and reports hops
       - name: flow-agent
-        image: sigilflow:1.4.8
+        image: sigilflow:1.5.0
         command: ["/flow-agent"]
         args:
         - -routes=/etc/flow/routes.json
         - -proxy=:10000
+        - -transparent=true
+        - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
         - -collector=127.0.0.1:18081
         - -sink=kafka
         - -kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
@@ -144,8 +146,14 @@ spec:
         - name: routes
           mountPath: /etc/flow
           readOnly: true
+        - name: bpffs
+          mountPath: /sys/fs/bpf
 
       volumes:
       - name: routes
         configMap:
           name: flow-routes
+      - name: bpffs
+        hostPath:
+          path: /sys/fs/bpf
+          type: Directory

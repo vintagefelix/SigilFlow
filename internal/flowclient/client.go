@@ -43,6 +43,10 @@ const (
 	HeaderTransactionRole   = "x-transaction-role"
 	HeaderTransactionBranch = "x-transaction-branch"
 
+	// HeaderFlowTag carries the output tag when a business service calls the
+	// downstream target directly (transparent eBPF redirection to flow-agent).
+	HeaderFlowTag = "x-flow-tag"
+
 	TxRoleForward    = "forward"
 	TxRoleCommit     = "commit"
 	TxRoleTrigger    = "trigger"
@@ -154,11 +158,22 @@ func FromRequest(r *http.Request) Context {
 	}
 }
 
-// Client calls the /output/{tag} endpoint of the flow-agent in this Pod.
+// TagResolver maps an output tag to the address of a downstream service.
+// When set on a Client, OutputWithSpan sends a destination-addressed request
+// with x-flow-tag instead of calling the pod-local /output/{tag} endpoint;
+// flow-bpf redirects the connect transparently to flow-agent, which still owns
+// route selection, retries, redaction and trace reporting.
+type TagResolver interface {
+	Resolve(tag string) (string, bool)
+}
+
+// Client emits tags either through the /output/{tag} endpoint of the pod-local
+// flow-agent or, when Resolver is set, directly to the downstream address.
 type Client struct {
 	Endpoint string
 	HTTP     *http.Client
 	NewID    func() string
+	Resolver TagResolver
 }
 
 // DefaultClientTimeout is the default HTTP client timeout for synchronous tag output.
@@ -217,7 +232,15 @@ func (c *Client) OutputWithSpan(ctx Context, tag string, body []byte, extra http
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.Endpoint+"/output/"+tag, bytes.NewReader(body))
+	url := c.Endpoint + "/output/" + tag
+	transparent := false
+	if c.Resolver != nil {
+		if dest, ok := c.Resolver.Resolve(tag); ok && dest != "" {
+			url = dest
+			transparent = true
+		}
+	}
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return "", nil, fmt.Errorf("flowclient: new request: %w", err)
 	}
@@ -225,6 +248,9 @@ func (c *Client) OutputWithSpan(ctx Context, tag string, body []byte, extra http
 		for _, v := range values {
 			req.Header.Add(k, v)
 		}
+	}
+	if transparent {
+		req.Header.Set(HeaderFlowTag, tag)
 	}
 	// Flow headers are written last to prevent forgery via extra.
 	req.Header.Set(HeaderTaskID, ctx.TaskID)

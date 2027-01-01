@@ -25,6 +25,11 @@ func decisionEventID(he flowagent.TraceEvent) string {
 	return he.SpanID + ":" + he.Phase + ":" + he.Tag
 }
 
+// ErrInvalidTraceEvent marks a malformed event that can never produce a valid
+// workflow decision. The Kafka consumer must skip such a message instead of
+// stalling the partition on a permanent validation failure.
+var ErrInvalidTraceEvent = errors.New("trace event requires taskid, spanid and tag")
+
 // EnqueueDecision durably records one inbound trace event in decision_inbox
 // before the caller is allowed to acknowledge its Kafka offset or HTTP post.
 // PG outages therefore delay acknowledgement rather than losing decisions.
@@ -33,7 +38,7 @@ func (e *WorkflowEngine) EnqueueDecision(ctx context.Context, he flowagent.Trace
 		return fmt.Errorf("workflow engine not configured")
 	}
 	if he.TaskID == "" || he.SpanID == "" || he.Tag == "" {
-		return fmt.Errorf("trace event requires taskid, spanid and tag")
+		return fmt.Errorf("%w", ErrInvalidTraceEvent)
 	}
 	eventID := decisionEventID(he)
 	payload, err := json.Marshal(he)

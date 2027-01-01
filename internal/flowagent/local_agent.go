@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -142,6 +143,8 @@ type LocalAgentConfig struct {
 	ConfigURL      string // config center URL; when empty, read CONFIG_CENTER_URL
 	ConfigKey      string // key of the route config in the config center, defaults to routes
 	ConfigCacheDir string // local cache directory for config
+	Transparent    bool   // accept destination-addressed requests redirected by eBPF (no explicit /output/{tag} needed)
+	OrigDstMapPath string // pinned flow-bpf original-destination map (socket cookie -> IP:port)
 }
 
 // LocalAgent runs inside the business Pod: it serves the pod-local /output/{tag}
@@ -373,7 +376,13 @@ func (a *LocalAgent) Run(ctx context.Context) error {
 	proxy := newProxyRuntime(a)
 	proxyMux := http.NewServeMux()
 	proxyMux.HandleFunc("/", proxy.serve)
-	proxyServer := &http.Server{Addr: a.cfg.ProxyAddr, Handler: proxyMux}
+	proxyServer := &http.Server{
+		Addr: a.cfg.ProxyAddr,
+		Handler: proxyMux,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return ContextWithConn(ctx, c)
+		},
+	}
 
 	go func() {
 		<-ctx.Done()

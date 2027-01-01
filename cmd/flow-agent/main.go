@@ -38,6 +38,8 @@ func main() {
 	healthCooldown := flag.Duration("health-cooldown", flowagent.DefaultHealthCooldown, "cooldown before a quarantined target is probed again")
 	otelURL := flag.String("otel", "", "optional OTLP/HTTP base URL for span export (e.g. http://otel-collector:4318)")
 	otelService := flag.String("otel-service", "", "service.name reported in OTLP spans (defaults to -service or -pod)")
+	transparent := flag.Bool("transparent", false, "accept destination-addressed requests transparently redirected by flow-bpf")
+	origDstMap := flag.String("orig-dst-map", "/sys/fs/bpf/sigilflow/orig_dst", "pinned flow-bpf original-destination map for -transparent")
 	flag.Parse()
 
 	splitCSV := func(raw string) []string {
@@ -98,6 +100,8 @@ func main() {
 		ConfigURL:      *configURL,
 		ConfigKey:      *configKey,
 		ConfigCacheDir: *configCache,
+		Transparent:    *transparent,
+		OrigDstMapPath: *origDstMap,
 	})
 	if err != nil {
 		log.Fatalf("init local agent: %v", err)

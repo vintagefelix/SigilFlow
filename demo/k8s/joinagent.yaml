@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: joinagent
-          image: sigilflow:1.4.8
+          image: sigilflow:1.5.0
           imagePullPolicy: IfNotPresent
           command: ["/joinagent"]
           args:
@@ -53,12 +53,14 @@ spec:
             - name: state
               mountPath: /var/lib/joinagent
         - name: flow-agent
-          image: sigilflow:1.4.8
+          image: sigilflow:1.5.0
           imagePullPolicy: IfNotPresent
           command: ["/flow-agent"]
           args:
             - -routes=/etc/flow/routes.json
             - -proxy=:10000
+            - -transparent=true
+            - -orig-dst-map=/sys/fs/bpf/sigilflow/orig_dst
             - -collector=127.0.0.1:18081
             - -sink=kafka
             - -kafka-brokers=kafka-0.kafka.kafka.svc.cluster.local:9092
@@ -75,11 +77,17 @@ spec:
             - name: routes
               mountPath: /etc/flow
               readOnly: true
+            - name: bpffs
+              mountPath: /sys/fs/bpf
       volumes:
         - name: state
           emptyDir: {}
         - name: routes
           configMap: { name: demo-flow-routes }
+        - name: bpffs
+          hostPath:
+            path: /sys/fs/bpf
+            type: Directory
 ---
 apiVersion: v1
 kind: Service

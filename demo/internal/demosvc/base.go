@@ -44,6 +44,7 @@ type Config struct {
 	ServiceName         string        // Kubernetes service name; used to query this service's unfinished calls
 	EngineURL           string        // flow-engine base URL for the durable resume API
 	SelfAddr            string        // this service's own HTTP address, used to replay a recorded call
+	Transparent         bool          // emit destination-addressed calls intercepted by flow-bpf instead of /output/{tag}
 }
 
 // MaxInFlightEnv bounds concurrent /ingest requests. When every slot is busy
@@ -64,6 +65,8 @@ type Service struct {
 	mux          *http.ServeMux
 	config       *configcenter.Client
 	registry     *configcenter.Client
+	routeConfig  *configcenter.Client
+	directRoutes *directRoutes
 	resumeCfg    atomic.Value // ResumeConfig; hot-reloaded from this service's own Nacos config
 	registryTags atomic.Value // RegistryCatalog; hot-reloaded from catalog-k8s
 	stopTags     atomic.Value // StopTags; hot-reloaded from this service's own Nacos config
@@ -139,9 +142,13 @@ func newService(cfg Config, defaultName string, setup func(*Service) error) (*Se
 		serviceName: cfg.ServiceName,
 		engineURL:   cfg.EngineURL,
 		selfAddr:    cfg.SelfAddr,
-		admission:   newAdmissionGate(),
-		sagaEffects: newSagaEffects(),
-		resilience:  newResilienceTracker(),
+		admission:    newAdmissionGate(),
+		sagaEffects:  newSagaEffects(),
+		resilience:   newResilienceTracker(),
+		directRoutes: newDirectRoutes(),
+	}
+	if cfg.Transparent {
+		s.client.Resolver = s.directRoutes
 	}
 	s.resumeCfg.Store(defaultResumeConfig())
 	s.mergeCfg.Store(defaultMergeConfig())
@@ -197,6 +204,22 @@ func newService(cfg Config, defaultName string, setup func(*Service) error) (*Se
 		if e := s.registry.Entry(); e != nil {
 			s.registryTags.Store(parseRegistryCatalog(e))
 		}
+		if cfg.Transparent {
+			s.routeConfig = configcenter.New(configcenter.ClientConfig{
+				URL:      cfg.ConfigURL,
+				Key:      "routes-k8s",
+				CacheDir: cfg.ConfigCacheDir,
+				OnChange: func(e *configcenter.Entry) {
+					if err := s.directRoutes.apply(e); err != nil {
+						s.log.Printf("routes-k8s ignored: %v", err)
+					}
+				},
+				Log: s.log,
+			})
+			if e := s.routeConfig.Entry(); e != nil {
+				_ = s.directRoutes.apply(e)
+			}
+		}
 	}
 
 	if setup != nil {
@@ -245,6 +268,12 @@ func (s *Service) Run() error {
 	defer stop()
 	if s.config != nil {
 		go s.config.Watch(ctx)
+	}
+	if s.registry != nil {
+		go s.registry.Watch(ctx)
+	}
+	if s.routeConfig != nil {
+		go s.routeConfig.Watch(ctx)
 	}
 	go s.resumeLoop(ctx)
 	if s.merger != nil {

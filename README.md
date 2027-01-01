@@ -250,14 +250,17 @@ go run ./cmd/flow-agent \
 
 ### 2. Optional Linux eBPF Guard (`flow-bpf`)
 
-`flow-agent` is mandatory and platform-independent. The optional `flow-bpf` node DaemonSet (`demo/k8s/flow-bpf.yaml`) attaches a `cgroup/connect4` eBPF program to the Pod cgroup for L4 TCP egress policy (observe or enforce mode) and kernel-level connection counting. It is strictly L4: all tag routing, body capture, redaction, retries and telemetry remain in the Go `flow-agent` sidecar.
+`flow-agent` is mandatory and platform-independent. The optional `flow-bpf` node DaemonSet (`demo/k8s/flow-bpf.yaml`) attaches a **cgroup-aware** `cgroup/connect4` eBPF program to the Pod cgroup. It resolves each container's cgroup v2 ID to `namespace/pod/container` via the Kubernetes API, then applies a stricter app policy to business containers that run next to a `flow-agent` sidecar:
+
+- **Bypass detection / enforcement**: direct TCP connects from an app container to another service are counted as `bypass`, emitted as a ringbuf event (`GET /events`, with source Pod and destination IP:port), and rejected with `EPERM` when `-enforce=true`. Sidecar and infrastructure containers use the global `-allow-ports` policy.
+- **Transparent redirect**: with `-redirect=true` (default in `flow-bpf.yaml`), a bypass connect is rewritten in the kernel to the pod-local proxy `127.0.0.1:10000`, and the original destination is recorded in a bpffs-pinned map keyed by `SO_COOKIE`. Paired with `flow-agent -transparent`, destination-addressed calls (e.g. `http://info-service:8080/processInfo` with `x-flow-tag: info`, or matched by Host + path) get full tag routing, capture, redaction and trace reporting **without hardcoding the sidecar address in business code**. Explicit `/output/{tag}` calls continue to work unchanged for non-Linux or opt-out deployments.
+- **No explicit proxy in business code**: demo services launched with `-transparent=true` watch `routes-k8s`, resolve each output tag to a downstream address via `flowclient.TagResolver`, and emit `x-flow-tag` on destination-addressed calls. `flow-bpf` redirects the kernel connect to the sidecar; `flow-agent` performs route selection, retries, redaction and trace reporting. Direct internal calls without `taskid`/`spanid` pass through to their original destination.
+- **Per-Pod attribution**: `GET /metrics` exposes `sigilflow_bpf_connects_total{result="allowed"|"missed"|"bypass"}` plus `sigilflow_bpf_pod_connects_total{namespace,pod,container,result[,comm|"cgroup_id"]}`; `GET /healthz` reports the same totals. When cgroup IDs are remapped by the container runtime (for example Docker Desktop's Linux VM), a `/proc`-backed `comm` fallback resolves the same Pod/container identity; `flow-bpf.yaml` mounts host `/proc` at `/host/proc` for this.
 
 Requirements:
 
-- **Linux kernel >= 5.10** with cgroup v2, bpffs mounted at `/sys/fs/bpf`, and `CAP_BPF` (or `privileged`) in the DaemonSet. BTF/CO-RE is not required: the bytecode is assembled directly with `cilium/ebpf/asm` from stable `bpf_sock_addr` offsets.
-- **macOS**: XNU does not support Linux eBPF, but Docker Desktop runs a Linux VM. The Go proxy works unchanged on macOS; the `flow-bpf` DaemonSet simply reports "eBPF guard unavailable" and exits without affecting the demo. On a Linux host or node with kernel >= 5.10 and cgroup v2, deploy it with `kubectl apply -f demo/k8s/flow-bpf.yaml`.
-
-The guard keeps per-CPU `flow_stats` counters for allowed and missed TCP `connect()` decisions, exposed as `GET /metrics` (`sigilflow_bpf_connects_total{result="allowed"|"missed"}`) and in `GET /healthz` on `:18082`.
+- **Linux kernel >= 5.10** with cgroup v2, bpffs mounted at `/sys/fs/bpf`, and `CAP_BPF` (or `privileged`) in the DaemonSet; the `flow-bpf` ServiceAccount needs `list/watch` on `pods` for cgroup-to-Pod attribution. BTF/CO-RE is not required: the bytecode is assembled directly with `cilium/ebpf/asm` from stable `bpf_sock_addr` offsets.
+- **macOS**: XNU does not support Linux eBPF, but Docker Desktop runs a Linux VM. The Go proxy works unchanged on macOS; the `flow-bpf` DaemonSet reports "eBPF guard unavailable" and exits without affecting the demo. On a Linux host or node with kernel >= 5.10 and cgroup v2, deploy it with `kubectl apply -f demo/k8s/flow-bpf.yaml`.
 
 ### 3. Observability
 
@@ -268,7 +271,7 @@ The Pod data plane contributes three complementary signals; the central engine a
 | Pod proxy metrics | `GET :18081/metrics` on `flow-agent` | Prometheus counters and histograms per `tag`/`target`: `sigilflow_proxy_requests_total`, `sigilflow_proxy_duration_seconds_bucket`, plus `sigilflow_proxy_rate_limited_total`, `sigilflow_proxy_route_miss_total`, `sigilflow_proxy_retries_total`, `sigilflow_proxy_all_unhealthy_total`, `sigilflow_proxy_trace_report_errors_total`, `sigilflow_proxy_sink_errors_total`, `sigilflow_proxy_record_errors_total`. |
 | Health-aware routing | `-health-threshold` (default 3, 0 disables), `-health-cooldown` (default 15s) | Consecutive 5xx/transport failures quarantine a `tag`/`target`; after the cooldown one probe restores it. If every target is quarantined, the proxy fails open and increments `sigilflow_proxy_all_unhealthy_total`. |
 | OTLP/HTTP spans | `-otel http://otel-collector:4318`, `-otel-service <name>` | Optional W3C `traceparent` injection into proxied requests and batched OTLP/HTTP JSON span export to `/v1/traces`. Trace IDs derive deterministically from `taskid`, span IDs from `spanid`/`parent-spanid`; disabled by default. |
-| eBPF L4 counters | `GET :18082/metrics` and `/healthz` on `flow-bpf` | Per-CPU allow/miss counts for TCP `connect()` decisions under the node cgroup (Linux only). |
+| eBPF L4 counters | `GET :18082/metrics`, `/healthz`, `/events` on `flow-bpf` | Per-Pod allow/miss/bypass counts for TCP `connect()` decisions and bypass ringbuf events with destination IP:port (Linux only). |
 
 ### 4. Verify Trace Events
 
