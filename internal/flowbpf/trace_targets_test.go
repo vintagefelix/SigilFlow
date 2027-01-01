@@ -42,7 +42,7 @@ func TestParseTraceServices(t *testing.T) {
 }
 
 func TestTraceResolverTargets(t *testing.T) {
-	r := &TraceResolver{lookup: defaultLookupIP, ipCache: map[string]uint32{}}
+	r := &TraceResolver{lookup: defaultLookupIP, cache: map[string][]ServiceTarget{}}
 	r.lookup = func(_ context.Context, host string) ([]net.IP, error) {
 		switch host {
 		case "info-service":
@@ -82,7 +82,7 @@ func TestTraceResolverTargets(t *testing.T) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.ipCache) != 2 {
-		t.Fatalf("ipCache = %v, want 2 cached resolutions", r.ipCache)
+	if len(r.cache) != 2 {
+		t.Fatalf("cache = %v, want 2 cached resolutions", r.cache)
 	}
 }

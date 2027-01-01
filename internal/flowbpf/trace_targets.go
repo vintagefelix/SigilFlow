@@ -88,29 +88,54 @@ func defaultLookupIP(ctx context.Context, host string) ([]net.IP, error) {
 }
 
 // TraceResolver watches routes-k8s in the config center and resolves the
-// referenced service names to ClusterIPs so the guard can redirect only the
-// connections that need flow tracing. Resolution results are cached so a
-// transient DNS failure does not drop an already known target.
+// referenced service names into L4 destinations so the guard can redirect only
+// the connections that need flow tracing.
+//
+// The name -> IP mapping comes from the Kubernetes Service API when available
+// (authoritative, covers headless Services and ClusterIP changes), with DNS as
+// a fallback for ExternalName / out-of-cluster names. Resolution is repeated
+// on every refresh so Service recreation and headless endpoint churn are
+// picked up; the last good set is retained on transient failures.
 type TraceResolver struct {
-	client *configcenter.Client
-	lookup func(context.Context, string) ([]net.IP, error)
+	client     *configcenter.Client
+	lookup     func(context.Context, string) ([]net.IP, error)
+	svcResolve ServiceResolver
 
 	mu       sync.Mutex
 	services []TraceService
-	ipCache  map[string]uint32
+	cache    map[string][]ServiceTarget
 }
 
 // NewTraceResolver creates a resolver for the routes-k8s config key.
 func NewTraceResolver(cfg configcenter.ClientConfig) *TraceResolver {
 	r := &TraceResolver{
-		lookup:  defaultLookupIP,
-		ipCache: map[string]uint32{},
+		lookup: defaultLookupIP,
+		cache:  map[string][]ServiceTarget{},
 	}
 	cfg.Key = "routes-k8s"
 	cfg.OnChange = func(e *configcenter.Entry) { r.applyEntry(e) }
 	r.client = configcenter.New(cfg)
 	r.applyEntry(r.client.Entry())
 	return r
+}
+
+// SetServiceResolver installs the Kubernetes Service API as the authoritative
+// name -> L4 destination source. DNS is still used when it reports no match.
+func (r *TraceResolver) SetServiceResolver(s ServiceResolver) { r.svcResolve = s }
+
+// Source reports which name-to-IP mechanism is active.
+func (r *TraceResolver) Source() string {
+	if r.svcResolve != nil {
+		return "kubernetes"
+	}
+	return "dns"
+}
+
+// Services returns the currently configured (service, port) pairs.
+func (r *TraceResolver) Services() []TraceService {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]TraceService(nil), r.services...)
 }
 
 // Watch blocks, hot-reloading routes-k8s until ctx is cancelled.
@@ -133,14 +158,14 @@ func (r *TraceResolver) applyEntry(e *configcenter.Entry) {
 }
 
 // Targets resolves the currently configured services into {IP, port} policy
-// keys. A service that cannot be resolved is skipped, not fatal: everything
-// else keeps working while DNS recovers.
+// keys. Every configured service is re-resolved on each call; on failure the
+// last good set is reused so a transient DNS/API outage never empties the map.
 func (r *TraceResolver) Targets(ctx context.Context) ([]PolicyKey, error) {
 	r.mu.Lock()
 	services := append([]TraceService(nil), r.services...)
-	cache := make(map[string]uint32, len(r.ipCache))
-	for k, v := range r.ipCache {
-		cache[k] = v
+	cache := make(map[string][]ServiceTarget, len(r.cache))
+	for k, v := range r.cache {
+		cache[k] = append([]ServiceTarget(nil), v...)
 	}
 	r.mu.Unlock()
 	if len(services) == 0 {
@@ -156,31 +181,30 @@ func (r *TraceResolver) Targets(ctx context.Context) ([]PolicyKey, error) {
 	var out []PolicyKey
 	var unresolved []string
 	for _, s := range services {
-		ip, ok := cache[s.Service]
-		if !ok {
-			ips, err := r.lookup(ctx, s.Service)
-			if err == nil {
-				for _, candidate := range ips {
-					if v4 := candidate.To4(); v4 != nil {
-						ip, _ = IPv4(v4.String())
-						break
-					}
-				}
-			}
-			if ip == 0 {
-				unresolved = append(unresolved, s.Service)
-				continue
-			}
-			cache[s.Service] = ip
+		targets := r.resolveService(ctx, s.Service)
+		if len(targets) > 0 {
+			cache[s.Service] = targets
+		} else {
+			targets = cache[s.Service]
 		}
-		k := PolicyKey{IP: ip, Port: NetworkPort(uint16(s.Port))}
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, k)
+		if len(targets) == 0 {
+			unresolved = append(unresolved, s.Service)
+			continue
+		}
+		for _, t := range targets {
+			port := t.Port
+			if port == 0 {
+				port = uint16(s.Port)
+			}
+			k := PolicyKey{IP: t.IP, Port: NetworkPort(port)}
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
 		}
 	}
 	r.mu.Lock()
-	r.ipCache = cache
+	r.cache = cache
 	r.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IP != out[j].IP {
@@ -192,4 +216,32 @@ func (r *TraceResolver) Targets(ctx context.Context) ([]PolicyKey, error) {
 		return nil, fmt.Errorf("no trace targets resolved (%d unresolved services)", len(unresolved))
 	}
 	return out, nil
+}
+
+// resolveService prefers the Kubernetes Service API and falls back to DNS.
+func (r *TraceResolver) resolveService(ctx context.Context, service string) []ServiceTarget {
+	if r.svcResolve != nil {
+		if targets, err := r.svcResolve.Resolve(ctx, service); err == nil && len(targets) > 0 {
+			return targets
+		}
+	}
+	ips, err := r.lookup(ctx, service)
+	if err != nil {
+		return nil
+	}
+	var out []ServiceTarget
+	seen := map[uint32]bool{}
+	for _, candidate := range ips {
+		v4 := candidate.To4()
+		if v4 == nil {
+			continue
+		}
+		ip, _ := IPv4(v4.String())
+		if ip == 0 || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ServiceTarget{IP: ip})
+	}
+	return out
 }

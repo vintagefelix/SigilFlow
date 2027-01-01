@@ -10,9 +10,12 @@
 # proxy, DNS, config center, Kafka). With -selective=true only destinations
 # derived from routes-k8s (flow-tracing targets) are transparently rewritten to
 # 127.0.0.1:10000; every other connect goes out directly and is counted as
-# "direct". The original destination is saved by socket cookie for
-# flow-agent -transparent. Redirected connects are emitted as bypass events
-# with Pod attribution on /events.
+# "direct". Service names from routes-k8s are resolved to L4 destinations via
+# the Kubernetes Service/EndpointSlice API (DNS fallback for ExternalName), so
+# headless Services and recreated ClusterIPs stay correct; cgroup/connect4 only
+# ever sees the numeric IP:port. The original destination is saved by socket
+# cookie for flow-agent -transparent. Redirected connects are emitted as bypass
+# events with Pod attribution on /events.
 #
 # Default mode is observe + selective redirect (-enforce=false -redirect=true
 # -selective=true); set -enforce=true to also deny unclassified connects.
@@ -29,7 +32,10 @@ metadata:
   name: flow-bpf-pod-reader
 rules:
 - apiGroups: [""]
-  resources: ["pods"]
+  resources: ["pods", "services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
   verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

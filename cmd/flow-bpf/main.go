@@ -269,6 +269,12 @@ func main() {
 			URL:         *configURL,
 			BackendKind: *configBackend,
 		})
+		if kubeResolver, err := flowbpf.NewKubeServiceResolver(true); err != nil {
+			log.Printf("Kubernetes Service resolution unavailable, falling back to DNS: %v", err)
+		} else {
+			traceResolver.SetServiceResolver(kubeResolver)
+			log.Printf("using Kubernetes Service API for service name -> ClusterIP resolution")
+		}
 		go traceResolver.Watch(ctx)
 		var err error
 		initialTargets, err = traceResolver.Targets(ctx)
@@ -403,8 +409,19 @@ func main() {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		source, svcs := "dns", []string{}
+		if traceResolver != nil {
+			source = traceResolver.Source()
+			for _, s := range traceResolver.Services() {
+				svcs = append(svcs, fmt.Sprintf("%s:%d", s.Service, s.Port))
+			}
+			sort.Strings(svcs)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"managed_comms": comms, "trace_targets": len(targets)})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"managed_comms": comms, "trace_targets": len(targets),
+			"trace_source": source, "trace_services": svcs,
+		})
 	})
 	mux.HandleFunc("GET /targets", func(w http.ResponseWriter, _ *http.Request) {
 		targets, err := guard.TraceTargets()
