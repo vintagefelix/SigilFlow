@@ -662,7 +662,7 @@ func TestRegistryPageBindsTagsToProducer(t *testing.T) {
 		`id="tagProducer"`, `id="tagSlot"`, `id="tagFlow"`,
 		`id="tagContract"`, `id="tagMinConfidence"`, `id="tagFallback"`,
 		`id="handlersDialog"`, `id="handlerForm"`, `id="handlerService"`, `id="handlerInterface"`,
-		`function renderHandlers()`, `function openHandlers(tagId)`, `function openHandler(id)`,
+		`function renderHandlers()`, `function openHandlers(tagId)`, `function openHandler(id,preset)`,
 		`handlers:normalizeHandlers(t.handlers)`,
 		` has handlers but no data contract`,
 		"/api/v1/registry/slots", "Tag name already exists",
@@ -673,6 +673,44 @@ func TestRegistryPageBindsTagsToProducer(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("/registry.html is missing %q", want)
 		}
+	}
+}
+
+// The Registry is two panels: tags (handlers shown as service names) and
+// services whose interfaces appear on selection and declare the tag they can
+// handle. Both views edit the same catalog-k8s tag handlers.
+func TestRegistryPageOrganizesTagsServicesInterfaces(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w,
+		httptest.NewRequest(http.MethodGet, "/registry.html", nil))
+	body := w.Body.String()
+	for _, want := range []string{
+		`grid-template-columns:1fr 1.55fr`,
+		`<h2>Services &amp; interfaces</h2>`,
+		`id="interfaceCount"`,
+		`function renderAll(){renderTags();renderServices()}`,
+		`function bindingsFor(sid,iid)`,
+		`function removeInterface(sid,iid)`,
+		`data-toggle-svc="${s.id}"`,
+		`data-add-if="${s.id}"`,
+		`data-bind-if="${s.id}:${i.id}"`,
+		`data-handles-tag="${b.tag.id}"`,
+		`handles ${esc(b.tag.name)} · ${esc(b.h.capability)}`,
+		`no tag bound`,
+		`Handlers · services that can process this tag`,
+		`<b>${esc(v.service)}</b>`,
+		`id="handlerTag"`,
+		`Tag this interface can handle`,
+		`function openHandler(id,preset)`,
+		`openHandler(null,{serviceId:s,interfaceId:i})`,
+		`expandedService`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/registry.html is missing two-panel Registry UI %q", want)
+		}
+	}
+	if strings.Contains(body, `function renderInterfaces(){`) {
+		t.Error("/registry.html still renders the old separate REST Interfaces panel")
 	}
 }
 

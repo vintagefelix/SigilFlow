@@ -372,7 +372,11 @@ capabilities that can handle the same raw data.
 | `precision` | `info-ml-service` | precision | 0.92 | 120ms | 2.5 |
 | `realtime` | `info-rules-service` | realtime, low-latency, bulk | 0.72 | 15ms | 0.4 |
 
-Registry declaration (`catalog-k8s`, editable from `/registry` → Tags → Handlers):
+Registry declaration (`catalog-k8s`). `/registry` is organised as two panels:
+**Tags** (each tag lists its handlers as service names) and **Services & interfaces**
+(click a service to see its interfaces, each marked with the tag it can handle and
+its capability). `+ Bind tag` on an interface and `Handlers` on a tag edit the
+same `handlers[]` array, so the two views always agree:
 
 ```json
 {
@@ -1207,7 +1211,7 @@ After Fusion's entry (`/processInfo`), the chain continues on `fusion-suggestion
 
 Verification and editing:
 
-* `/registry` is the **Registry** management page: add or edit tags with their producing service, slot and optional flow, plus services, REST interfaces and node modes; saved through `/api/v1/configs/catalog-k8s`.
+* `/registry` is the **Registry** management page: two panels — tags (producing service, slot, optional flow, data contract and handlers shown as service names) and services whose REST interfaces appear when the service is selected, each interface declaring which tag it can handle; saved through `/api/v1/configs/catalog-k8s`.
 * `GET /api/v1/registry/slots` returns the canonical producer/slot definitions and built-in fallback tags.
 * `GET /config` on any demo service reports `effective_output_tags` — the tag that would actually be emitted for each endpoint and flow.
 * If `catalog-k8s` is unavailable, services fall back to the defaults in `internal/tagpolicy`, so a config-center outage never breaks a chain.
