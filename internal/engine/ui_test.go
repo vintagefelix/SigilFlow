@@ -1760,6 +1760,37 @@ func TestDesignPageShowsDispatchCandidates(t *testing.T) {
 	}
 }
 
+// A node whose upstream tag has several Registry handlers is a selector, not
+// a fixed service call. The graph must make that visually unambiguous.
+func TestDesignPageDistinguishesSelectorNode(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/design.html", nil))
+	body := w.Body.String()
+	for _, want := range []string{
+		`.node.selector{`,
+		`.node.selector .icon{`,
+		`.sel-banner{`,
+		`.edge.dispatch-edge{`,
+		`${isSel?"selector":""}`,
+		`kindHtml=isSel?'<span class="node-kind">SELECTOR</span>':""`,
+		`◇ SELECTOR · ${cands.length} handlers`,
+		`Not a fixed service call: the agent picks 1 handler per request`,
+		`candidate ${n.idx}/${n.total}`,
+		`url(#${toSel?"arrow-sel":"arrow"})`,
+		`url(#arrow-cand)`,
+		`${toSel?"◇ ":""}`,
+		`${toSel?"dispatch-edge":""}`,
+		`ov.byNode.size+" selector(s)"`,
+		`◇ Selector policy ·`,
+		`This box is a SELECTOR, not a fixed service call`,
+		`Selector node · the agent picks one Registry handler at runtime`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/design.html is missing selector node UI %q", want)
+		}
+	}
+}
+
 func TestLaunchPageHasDispatchControls(t *testing.T) {
 	w := httptest.NewRecorder()
 	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/launch.html", nil))

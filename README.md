@@ -430,13 +430,19 @@ The bounded design that keeps this safe:
   into the trace event and forwarded; `resolveTarget()` honours
   `x-flow-decision-chosen` so `target_service` names the processor that really
   ran. Client-supplied decision headers are stripped before selection.
-- **Flowchart.** `/design` renders a `DISPATCH · N candidates` chip on the
-  orchestration node and dashed, read-only candidate boxes derived from the
-  Registry handlers, plus the policy in the Inspector. Candidates come from the
-  capability registry, not from dragging boxes: adding a processor requires no
-  graph edit. `generateRoutes()` compiles the handlers into `selector.capabilities`
-  and the `capability`-tagged targets on Save and Deploy; the design page reads
-  only `catalog-k8s` for planning.
+- **Flowchart.** A node whose upstream tag declares multiple handlers is drawn
+  as an unmistakable **SELECTOR** box in `/design`, not as an ordinary service
+  box: violet border and header, a `◇` decision icon and `SELECTOR` kind badge,
+  a policy banner (`contract`, handler count, `min_confidence`, `fallback`), a
+  `DISPATCH · N candidates` chip, a diamond-prefixed incoming edge label and a
+  coloured arrow into the node. The service name shown on that box is only the
+  default/fallback handler — the sidecar chooses one handler per request.
+  Dashed, read-only candidate boxes (`candidate 1/N`) fan out from it, and the
+  Inspector shows the full selector policy. Candidates come from the capability
+  registry, not from dragging boxes: adding a processor requires no graph edit.
+  `generateRoutes()` compiles the handlers into `selector.capabilities` and the
+  `capability`-tagged targets on Save and Deploy; the design page reads only
+  `catalog-k8s` for planning.
 - **Test Launch.** `/launch` exposes **Data profile** and **Analysis hint** for
   the info flow. `data_profile` / `selector_hint` travel in the business body,
   are visible on every hop and are echoed in the launch summary.
