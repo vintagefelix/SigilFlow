@@ -17,6 +17,7 @@ func main() {
 	proxy := flag.String("proxy", "http://127.0.0.1:10000", "base URL of the pod-local /output proxy endpoint")
 	transparent := flag.Bool("transparent", false, "emit destination-addressed calls intercepted by flow-bpf instead of /output/{tag}")
 	name := flag.String("name", "", "display name in logs")
+	service := flag.String("service", "", "Kubernetes service name used to resolve this instance's Registry emission slots")
 	configURL := flag.String("config-url", "", "config center base URL (falls back to CONFIG_CENTER_URL)")
 	configKey := flag.String("config-key", "algorithm", "config key in the config center")
 	configCache := flag.String("config-cache", "", "local directory for cached config")
@@ -28,6 +29,7 @@ func main() {
 		ProxyEndpoint:  *proxy,
 		Transparent:    *transparent,
 		Name:           *name,
+		ServiceName:    *service,
 		ConfigURL:      *configURL,
 		ConfigKey:      *configKey,
 		ConfigCacheDir: *configCache,

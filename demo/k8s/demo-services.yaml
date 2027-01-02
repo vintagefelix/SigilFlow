@@ -15,12 +15,66 @@ data:
             "service": "info-service.default.svc.cluster.local",
             "port": 8080,
             "weight": 100,
-            "rewrite": "/processInfo"
+            "rewrite": "/processInfo",
+            "capability": "baseline"
+          },
+          {
+            "service": "info-ml-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo",
+            "capability": "precision"
+          },
+          {
+            "service": "info-rules-service.default.svc.cluster.local",
+            "port": 8080,
+            "weight": 100,
+            "rewrite": "/processInfo",
+            "capability": "realtime"
           }
         ],
         "timeout_ms": 15000,
         "retries": 0,
-        "enabled": true
+        "enabled": true,
+        "selector": {
+          "contract": "info.raw.v1",
+          "min_confidence": 0.55,
+          "fallback": "weight",
+          "capabilities": [
+            {
+              "id": "baseline",
+              "label": "Info Algorithm · Baseline",
+              "strengths": [
+                "balanced"
+              ],
+              "quality": 0.8,
+              "latency_ms": 40,
+              "cost": 1.0
+            },
+            {
+              "id": "precision",
+              "label": "Info Algorithm · ML",
+              "strengths": [
+                "precision"
+              ],
+              "quality": 0.92,
+              "latency_ms": 120,
+              "cost": 2.5
+            },
+            {
+              "id": "realtime",
+              "label": "Info Algorithm · Rules",
+              "strengths": [
+                "realtime",
+                "low-latency",
+                "bulk"
+              ],
+              "quality": 0.72,
+              "latency_ms": 15,
+              "cost": 0.4
+            }
+          ]
+        }
       },
       {
         "tag": "infoInfo",

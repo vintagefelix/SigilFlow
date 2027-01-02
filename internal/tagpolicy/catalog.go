@@ -49,6 +49,21 @@ func Catalog() []Service {
 			EndpointServices: map[string]string{"/processInfo": "svc-info-algorithm"},
 			Slots:            []Slot{{Name: "process", Label: "Info algorithm", Default: "infoInfo"}},
 		},
+		// Two additional processors of the same "info" raw data. They share the
+		// /processInfo emission slot with the original algorithm; which one runs
+		// is decided at runtime by the route's capability selector.
+		{
+			Key: "info-ml", ServiceName: "info-ml-service", CatalogService: "svc-info-ml",
+			Endpoints:        map[string]string{"/processInfo": "process"},
+			EndpointServices: map[string]string{"/processInfo": "svc-info-ml"},
+			Slots:            []Slot{{Name: "process", Label: "Info algorithm · ML", Default: "infoInfo"}},
+		},
+		{
+			Key: "info-rules", ServiceName: "info-rules-service", CatalogService: "svc-info-rules",
+			Endpoints:        map[string]string{"/processInfo": "process"},
+			EndpointServices: map[string]string{"/processInfo": "svc-info-rules"},
+			Slots:            []Slot{{Name: "process", Label: "Info algorithm · Rules", Default: "infoInfo"}},
+		},
 		{
 			Key: "fusion", ServiceName: "fusion-service",
 			Endpoints: map[string]string{

@@ -609,8 +609,28 @@ func TestRegistrySlotsAPI(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Services) != 7 {
-		t.Errorf("slots catalog has %d services, want 7", len(body.Services))
+	if len(body.Services) != 9 {
+		t.Errorf("slots catalog has %d services, want 9", len(body.Services))
+	}
+	// The two extra info.raw processors must expose the same /processInfo slot
+	// and resolve to their own Registry service ids.
+	for _, key := range []string{"info-ml", "info-rules"} {
+		seen := false
+		for _, s := range body.Services {
+			if s.Key != key {
+				continue
+			}
+			seen = true
+			if s.Endpoints["/processInfo"] != "process" || s.EndpointServices["/processInfo"] != "svc-"+key {
+				t.Errorf("%s endpoints = %+v / %+v", key, s.Endpoints, s.EndpointServices)
+			}
+			if len(s.Slots) != 1 || s.Slots[0].Default != "infoInfo" {
+				t.Errorf("%s slots = %+v, want infoInfo", key, s.Slots)
+			}
+		}
+		if !seen {
+			t.Errorf("slots catalog is missing %s", key)
+		}
 	}
 	found := false
 	for _, s := range body.Services {
@@ -1259,7 +1279,7 @@ func TestDesignPageConfiguresNodeModeAndTimeout(t *testing.T) {
 		`if(mr?.data)state.nodeModes=mr.data`,
 		`function isLeafNode(n)`,
 		`function nodeChips(n)`,
-		`<div class="chips">${nodeChips(n)}</div>`,
+		`<div class="chips">${dispatchChip}${nodeChips(n)}</div>`,
 		`const m=defaultModeFor(s)`,
 		`...(m==="auto"?{timeout_seconds:defaultTimeoutFor(s)}:{})`,
 		`<label>Execution mode</label><select id="nodeMode"`,
@@ -1705,6 +1725,47 @@ func TestTrackingPageShowsFailureReason(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/index.html is missing failure-reason rendering %q", want)
+		}
+	}
+}
+
+// The Visual Orchestration page must render capability candidates as a
+// read-only overlay and must not lose them on Save and Deploy.
+func TestDesignPageShowsDispatchCandidates(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/design.html", nil))
+	body := w.Body.String()
+	for _, want := range []string{
+		`function buildDispatchViews(routes)`,
+		`function dispatchOverlay()`,
+		`function renderDispatchPanel(nodeId)`,
+		`DISPATCH · ${cands.length} candidates`,
+		`class="node cand`,
+		`class="edge cand`,
+		`if(pol)route.selector=pol`,
+		`state.dispatch=buildDispatchViews(routes)`,
+		`Read-only candidate view`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/design.html is missing dispatch view UI %q", want)
+		}
+	}
+}
+
+func TestLaunchPageHasDispatchControls(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/launch.html", nil))
+	body := w.Body.String()
+	for _, want := range []string{
+		`id="dispatchFields"`,
+		`id="dataProfileInput"`,
+		`id="selectorHintInput"`,
+		`data_profile: dataProfile`,
+		`selector_hint: selectorHint`,
+		`Profile: " + d.data_profile`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/launch.html is missing dispatch control %q", want)
 		}
 	}
 }

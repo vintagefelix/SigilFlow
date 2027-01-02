@@ -868,3 +868,29 @@ func TestLaunchAPIRejectsInvalidSampleFlowFields(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchDataProfileAndSelectorHint(t *testing.T) {
+	plan, code, msg := parseLaunchPlan(httptest.NewRequest(http.MethodPost, "/api/v1/demo/launch",
+		strings.NewReader(`{"flow":"info","count":1,"data_profile":"PRECISION","selector_hint":"realtime"}`)))
+	if code != http.StatusOK {
+		t.Fatalf("valid profile/hint rejected: code=%d msg=%q", code, msg)
+	}
+	if plan.DataProfile != "precision" || plan.SelectorHint != "realtime" {
+		t.Fatalf("plan = %+v, want precision/realtime", plan)
+	}
+	summary := launchSummary(plan, []launchResult{{Index: 0, TaskID: "task-1", Status: 200}})
+	if summary["data_profile"] != "precision" || summary["selector_hint"] != "realtime" {
+		t.Fatalf("summary missing dispatch fields: %+v", summary)
+	}
+	for _, tc := range []struct{ payload, want string }{
+		{`{"flow":"info","count":1,"data_profile":"chaos"}`, "data_profile must be one of"},
+		{`{"flow":"saga","count":1,"data_profile":"precision"}`, "data_profile is only valid for the info flow"},
+		{`{"flow":"info","count":1,"selector_hint":"bad hint!"}`, "selector_hint contains unsupported characters"},
+		{`{"flow":"timer","count":1,"selector_hint":"precision"}`, "selector_hint is only valid for the info flow"},
+	} {
+		_, code, msg := parseLaunchPlan(httptest.NewRequest(http.MethodPost, "/api/v1/demo/launch", strings.NewReader(tc.payload)))
+		if code != http.StatusBadRequest || !strings.Contains(msg, tc.want) {
+			t.Errorf("payload %s -> code=%d msg=%q, want 400 containing %q", tc.payload, code, msg, tc.want)
+		}
+	}
+}

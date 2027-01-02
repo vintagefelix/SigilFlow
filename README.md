@@ -353,6 +353,75 @@ go run ./cmd/flow-agent -routes ./demo/configs/samples/conditional-routes.json \
 
 Conditional routing is a **stateless per-request decision** — it only looks at the current request's header/body, not at flow history. Parallel branch aggregation, timers, retries and compensation are driven by the workflow engine from `catalog-k8s` and PostgreSQL history.
 
+## Capability Selector (Dynamic Dispatch for One Tag)
+
+`match` conditions are deterministic rules: every branch has to be enumerated in
+the route table. When the best processor of a data type is **not known in
+advance** — for example chosen by an LLM-like analysis — `routes-k8s` supports a
+`selector` block instead. The `info` tag in the Kubernetes demo is the working
+example: one data contract (`info.raw.v1`), three registered capabilities that
+can handle the same raw data.
+
+| capability | service | strengths | quality | latency | cost |
+|---|---|---|---|---|---|
+| `baseline` | `info-service` | balanced | 0.80 | 40ms | 1.0 |
+| `precision` | `info-ml-service` | precision | 0.92 | 120ms | 2.5 |
+| `realtime` | `info-rules-service` | realtime, low-latency, bulk | 0.72 | 15ms | 0.4 |
+
+```json
+{
+  "tag": "info",
+  "targets": [
+    { "service": "info-service.default.svc.cluster.local", "port": 8080, "weight": 100, "rewrite": "/processInfo", "capability": "baseline" },
+    { "service": "info-ml-service.default.svc.cluster.local", "port": 8080, "weight": 100, "rewrite": "/processInfo", "capability": "precision" },
+    { "service": "info-rules-service.default.svc.cluster.local", "port": 8080, "weight": 100, "rewrite": "/processInfo", "capability": "realtime" }
+  ],
+  "selector": { "contract": "info.raw.v1", "min_confidence": 0.55, "fallback": "weight",
+    "capabilities": [ { "id": "baseline", "strengths": ["balanced"], "quality": 0.8, "latency_ms": 40, "cost": 1 } ] },
+  "timeout_ms": 15000, "retries": 0, "enabled": true
+}
+```
+
+The bounded design that keeps this safe:
+
+- **Analysis selects intent, not an address.** The `Selector` interface only sees
+  capability IDs, declared metadata and payload features (`data_profile`,
+  `priority`, `flow`, `taskid`, …). The physical `service:port` stays in
+  `Target`, so Service recreation, ClusterIP changes and EndpointSlice churn are
+  still handled by the Kubernetes watcher, make-before-break map updates and the
+  target grace window. An optional `selector_hint` (a structured capability id
+  from an external analysis step, i.e. where an LLM would plug in) is validated
+  against the candidate whitelist; unknown hints are ignored.
+- **Adjudication before execution.** Whitelist check, `min_confidence`, target
+  health and the `fallback` policy (`weight` or `first`) gate every decision.
+  `shadow: true` scores and records but keeps deterministic routing — use it to
+  evaluate a new policy before letting it take effect. The default
+  `AnalysisSelector` is a local, deterministic, offline-capable stand-in for a
+  remote model; replacing it never touches the proxy path.
+- **Decision pinning.** `decisionID` is a stable hash of tag, contract, taskid,
+  features and the candidate set, so retries, compensation and replay reuse the
+  same choice. `x-flow-decision-id|chosen|source|confidence|reason` are written
+  into the trace event and forwarded; `resolveTarget()` honours
+  `x-flow-decision-chosen` so `target_service` names the processor that really
+  ran. Client-supplied decision headers are stripped before selection.
+- **Flowchart.** `/design` renders a `DISPATCH · N candidates` chip on the
+  orchestration node and dashed, read-only candidate boxes derived from the live
+  route config, plus the policy in the Inspector. Candidates come from the
+  capability registry, not from dragging boxes: adding a processor requires no
+  graph edit. `generateRoutes()` preserves `selector` and the candidate targets
+  on Save and Deploy.
+- **Test Launch.** `/launch` exposes **Data profile** and **Analysis hint** for
+  the info flow. `data_profile` / `selector_hint` travel in the business body,
+  are visible on every hop and are echoed in the launch summary.
+- **Observability.** flow-agent logs `selector tag=... chosen=... confidence=...
+  decision_id=...`, and `/metrics` on the Pod-local proxy exposes
+  `sigilflow_selector_decisions_total{tag,capability,source}` plus
+  `sigilflow_selector_fallbacks_total{tag}`.
+
+As with all `cgroup/connect4|6` decisions, only **new** connections are
+affected: an existing keep-alive socket is not re-decided when a capability
+changes. See the eBPF section above for that L4 boundary.
+
 ## Config Center (Nacos in the Cluster, Built-in Server for Local Demo)
 
 The config center **does not participate in flow orchestration**: it only provides configuration data; business processes keep a local cache + long-polling updates, and fall back to the cache or a file when the center is unavailable. But the "config center" is not a single component in this project, so ownership must be clear:

@@ -102,6 +102,16 @@ func (a *LocalAgent) resolveTarget(e TraceEvent) (string, string) {
 		if r == nil || r.Tag != e.Tag || !r.Enabled {
 			continue
 		}
+		// A dispatch decision already fixed the capability for this event.
+		// Honour it so the trace names the service that actually handled the
+		// call instead of the first candidate in the route table.
+		if chosen := lookupHeader(e.Headers, DecisionChosenHeader); chosen != "" {
+			for _, t := range r.Targets {
+				if t.Capability == chosen {
+					return shortService(t.Service), t.Rewrite
+				}
+			}
+		}
 		for _, t := range r.Targets {
 			if matchesAll(t.Match, e.Headers) {
 				return shortService(t.Service), t.Rewrite

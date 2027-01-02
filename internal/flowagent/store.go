@@ -128,6 +128,31 @@ func Validate(r *Route) error {
 	if total == 0 {
 		return fmt.Errorf("tag %q total weight is zero", r.Tag)
 	}
+	if pol := r.Selector; pol != nil {
+		if pol.MinConfidence < 0 || pol.MinConfidence > 1 {
+			return fmt.Errorf("tag %q selector min_confidence must be between 0 and 1", r.Tag)
+		}
+		switch pol.Fallback {
+		case "", "weight", "first":
+		default:
+			return fmt.Errorf("tag %q selector fallback must be weight or first", r.Tag)
+		}
+		ids := make(map[string]bool, len(pol.Capabilities))
+		for _, c := range pol.Capabilities {
+			if c.ID == "" {
+				return fmt.Errorf("tag %q selector has a capability with an empty id", r.Tag)
+			}
+			if ids[c.ID] {
+				return fmt.Errorf("tag %q selector has duplicate capability %q", r.Tag, c.ID)
+			}
+			ids[c.ID] = true
+		}
+		for i, t := range r.Targets {
+			if t.Capability != "" && !ids[t.Capability] {
+				return fmt.Errorf("target[%d] references unknown capability %q", i, t.Capability)
+			}
+		}
+	}
 	return nil
 }
 

@@ -192,6 +192,8 @@ func TestCatalogMatchesBuiltinDefaults(t *testing.T) {
 	want := map[string]map[string]string{
 		"listen":          {"/ingest": "info"},
 		"info":            {"/processInfo": "infoInfo"},
+		"info-ml":         {"/processInfo": "infoInfo"},
+		"info-rules":      {"/processInfo": "infoInfo"},
 		"fusion":          {"/processInfo": "fusion-suggestion", "/fuseDecision": "fusion-info"},
 		"info-assessment": {"/assessSuggestion": "decision"},
 		"branch":          {"/assessSuggestion": "decision"},

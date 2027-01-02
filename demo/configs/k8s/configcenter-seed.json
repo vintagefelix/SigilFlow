@@ -35,12 +35,66 @@
           "service": "info-service.default.svc.cluster.local",
           "port": 8080,
           "weight": 100,
-          "rewrite": "/processInfo"
+          "rewrite": "/processInfo",
+          "capability": "baseline"
+        },
+        {
+          "service": "info-ml-service.default.svc.cluster.local",
+          "port": 8080,
+          "weight": 100,
+          "rewrite": "/processInfo",
+          "capability": "precision"
+        },
+        {
+          "service": "info-rules-service.default.svc.cluster.local",
+          "port": 8080,
+          "weight": 100,
+          "rewrite": "/processInfo",
+          "capability": "realtime"
         }
       ],
       "timeout_ms": 15000,
       "retries": 0,
-      "enabled": true
+      "enabled": true,
+      "selector": {
+        "contract": "info.raw.v1",
+        "min_confidence": 0.55,
+        "fallback": "weight",
+        "capabilities": [
+          {
+            "id": "baseline",
+            "label": "Info Algorithm · Baseline",
+            "strengths": [
+              "balanced"
+            ],
+            "quality": 0.8,
+            "latency_ms": 40,
+            "cost": 1.0
+          },
+          {
+            "id": "precision",
+            "label": "Info Algorithm · ML",
+            "strengths": [
+              "precision"
+            ],
+            "quality": 0.92,
+            "latency_ms": 120,
+            "cost": 2.5
+          },
+          {
+            "id": "realtime",
+            "label": "Info Algorithm · Rules",
+            "strengths": [
+              "realtime",
+              "low-latency",
+              "bulk"
+            ],
+            "quality": 0.72,
+            "latency_ms": 15,
+            "cost": 0.4
+          }
+        ]
+      }
     },
     {
       "tag": "infoInfo",
@@ -395,12 +449,66 @@
           "service": "info-service.default.svc.cluster.local",
           "port": 8080,
           "weight": 100,
-          "rewrite": "/processInfo"
+          "rewrite": "/processInfo",
+          "capability": "baseline"
+        },
+        {
+          "service": "info-ml-service.default.svc.cluster.local",
+          "port": 8080,
+          "weight": 100,
+          "rewrite": "/processInfo",
+          "capability": "precision"
+        },
+        {
+          "service": "info-rules-service.default.svc.cluster.local",
+          "port": 8080,
+          "weight": 100,
+          "rewrite": "/processInfo",
+          "capability": "realtime"
         }
       ],
       "timeout_ms": 15000,
       "retries": 0,
-      "enabled": true
+      "enabled": true,
+      "selector": {
+        "contract": "info.raw.v1",
+        "min_confidence": 0.55,
+        "fallback": "weight",
+        "capabilities": [
+          {
+            "id": "baseline",
+            "label": "Info Algorithm · Baseline",
+            "strengths": [
+              "balanced"
+            ],
+            "quality": 0.8,
+            "latency_ms": 40,
+            "cost": 1.0
+          },
+          {
+            "id": "precision",
+            "label": "Info Algorithm · ML",
+            "strengths": [
+              "precision"
+            ],
+            "quality": 0.92,
+            "latency_ms": 120,
+            "cost": 2.5
+          },
+          {
+            "id": "realtime",
+            "label": "Info Algorithm · Rules",
+            "strengths": [
+              "realtime",
+              "low-latency",
+              "bulk"
+            ],
+            "quality": 0.72,
+            "latency_ms": 15,
+            "cost": 0.4
+          }
+        ]
+      }
     },
     {
       "tag": "infoInfo",
@@ -757,12 +865,931 @@
     "interval_seconds": 30
   },
   "catalog-k8s": {
+    "tags": [
+      {
+        "id": "tag-info",
+        "flow": "info",
+        "name": "info",
+        "slot": "ingest",
+        "producer": "svc-ingestion",
+        "description": "Ingestion emits to the Info Algorithm"
+      },
+      {
+        "id": "tag-infoInfo",
+        "flow": "*",
+        "name": "infoInfo",
+        "slot": "process",
+        "producer": "svc-info-algorithm",
+        "description": "Info Algorithm emits to Fusion /processInfo"
+      },
+      {
+        "id": "tag-fusion-suggestion",
+        "flow": "*",
+        "name": "fusion-suggestion",
+        "slot": "suggestion",
+        "producer": "svc-fusion",
+        "description": "Fusion -> Workflow Engine: park the task on a wait node until an operator confirms a candidate"
+      },
+      {
+        "id": "tag-decision",
+        "flow": "*",
+        "name": "decision",
+        "slot": "decision",
+        "producer": "svc-info-assessment",
+        "description": "Info Assessment emits the selected decision to Fusion /fuseDecision"
+      },
+      {
+        "id": "tag-fusion-info",
+        "flow": "*",
+        "name": "fusion-info",
+        "slot": "info",
+        "producer": "svc-fusion",
+        "description": "Fusion emits fusionInfo to Info Assessment /publishInfo and Distribution /distributeInfo"
+      },
+      {
+        "id": "tag-reserve-stock",
+        "flow": "saga",
+        "name": "reserve-stock",
+        "slot": "step-stock",
+        "producer": "svc-order",
+        "description": "Order → Inventory: reserve stock"
+      },
+      {
+        "id": "tag-charge-payment",
+        "flow": "saga",
+        "name": "charge-payment",
+        "slot": "step-payment",
+        "producer": "svc-order",
+        "description": "Order → Payment: pre-authorize charge"
+      },
+      {
+        "id": "tag-redeem-coupon",
+        "flow": "saga",
+        "name": "redeem-coupon",
+        "slot": "step-coupon",
+        "producer": "svc-order",
+        "description": "Order → Coupon: redeem coupon"
+      },
+      {
+        "id": "tag-restore-coupon",
+        "flow": "saga",
+        "name": "restore-coupon",
+        "slot": "undo-coupon",
+        "producer": "svc-order",
+        "description": "Compensation: restore coupon"
+      },
+      {
+        "id": "tag-refund-payment",
+        "flow": "saga",
+        "name": "refund-payment",
+        "slot": "undo-payment",
+        "producer": "svc-order",
+        "description": "Compensation: refund payment"
+      },
+      {
+        "id": "tag-release-stock",
+        "flow": "saga",
+        "name": "release-stock",
+        "slot": "undo-stock",
+        "producer": "svc-order",
+        "description": "Compensation: release reserved stock"
+      },
+      {
+        "id": "tag-trigger-compensation",
+        "flow": "saga",
+        "name": "trigger-compensation",
+        "slot": "compensation-trigger",
+        "producer": "svc-order",
+        "description": "Order → Compensation: hand off branch results"
+      },
+      {
+        "id": "tag-confirm-order",
+        "flow": "saga",
+        "name": "confirm-order",
+        "slot": "confirm",
+        "producer": "svc-order",
+        "description": "All three steps succeeded; order confirmed"
+      },
+      {
+        "id": "tag-compensate-order",
+        "flow": "saga",
+        "name": "compensate-order",
+        "slot": "compensate",
+        "producer": "svc-order",
+        "description": "Succeeded steps compensated in reverse order"
+      },
+      {
+        "id": "tag-timer-request",
+        "flow": "timer",
+        "name": "timer-request",
+        "slot": "ingest",
+        "producer": "svc-ingestion",
+        "description": "Listener → Workflow Engine · Durable Timer (Envoy intercepted StartTimer command)"
+      },
+      {
+        "id": "tag-timer-fired",
+        "flow": "timer",
+        "name": "timer-fired",
+        "slot": "fire",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine · Durable Timer → Order Service: resume after fire_at"
+      },
+      {
+        "id": "tag-timer-cancelled",
+        "flow": "timer",
+        "name": "timer-cancelled",
+        "slot": "cancel",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine · Durable Timer → Order Service: timer cancelled before fire_at"
+      },
+      {
+        "id": "tag-fanout-request",
+        "flow": "batch",
+        "name": "fanout-request",
+        "slot": "ingest",
+        "producer": "svc-ingestion",
+        "description": "Listener -> Workflow Engine: expand the runtime items array into durable fan-out activities"
+      },
+      {
+        "id": "tag-fanout-item",
+        "flow": "batch",
+        "name": "fanout-item",
+        "slot": "each",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine -> Distribution: one dynamic fan-out item call"
+      },
+      {
+        "id": "tag-fanout-done",
+        "flow": "batch",
+        "name": "fanout-done",
+        "slot": "after",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine -> Order Service: aggregated item results emitted once after the join"
+      },
+      {
+        "id": "tag-resilience-request",
+        "flow": "resilience",
+        "name": "resilience-request",
+        "slot": "ingest",
+        "producer": "svc-ingestion",
+        "description": "Listener -> Workflow Engine: expand resilience items into retryable fan-out steps"
+      },
+      {
+        "id": "tag-resilience-item",
+        "flow": "resilience",
+        "name": "resilience-item",
+        "slot": "each",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine -> Order Service: one retryable resilience step (edge timeout + retry policy)"
+      },
+      {
+        "id": "tag-resilience-done",
+        "flow": "resilience",
+        "name": "resilience-done",
+        "slot": "after",
+        "producer": "svc-workflow",
+        "description": "Workflow Engine -> Order Service: aggregate of all retried steps after the join"
+      }
+    ],
+    "_flows": [
+      {
+        "id": "flow-manual",
+        "name": "Manual Process",
+        "graph": {
+          "edges": [
+            {
+              "id": "edge-info",
+              "to": "node-info-algorithm",
+              "from": "node-info-ingest",
+              "type": "call",
+              "tagId": "tag-info",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-info-algorithm-processInfo"
+            },
+            {
+              "id": "edge-infoInfo",
+              "to": "node-info-fusion-suggest",
+              "from": "node-info-algorithm",
+              "type": "call",
+              "tagId": "tag-infoInfo",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-fusion-processInfo"
+            },
+            {
+              "id": "edge-fusion-suggestion",
+              "to": "node-info-assessment-wait",
+              "from": "node-info-fusion-suggest",
+              "type": "call",
+              "tagId": "tag-fusion-suggestion",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-workflow-wait-request"
+            },
+            {
+              "id": "edge-decision",
+              "to": "node-info-fusion-fused",
+              "from": "node-info-assessment-wait",
+              "type": "call",
+              "tagId": "tag-decision",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-fusion-decision"
+            },
+            {
+              "id": "edge-fusion-info-assessment",
+              "to": "node-info-assessment-online",
+              "from": "node-info-fusion-fused",
+              "type": "call",
+              "tagId": "tag-fusion-info",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [
+                {
+                  "op": "eq",
+                  "name": "x-fanout",
+                  "value": "assessment",
+                  "source": "header"
+                }
+              ],
+              "interfaceId": "if-info-online"
+            },
+            {
+              "id": "edge-fusion-info-distribution",
+              "to": "node-info-distribution",
+              "from": "node-info-fusion-fused",
+              "type": "call",
+              "tagId": "tag-fusion-info",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [
+                {
+                  "op": "eq",
+                  "name": "x-fanout",
+                  "value": "distribution",
+                  "source": "header"
+                }
+              ],
+              "interfaceId": "if-distribution-final"
+            }
+          ],
+          "nodes": [
+            {
+              "x": 0,
+              "y": 0,
+              "id": "node-info-ingest",
+              "type": "service",
+              "label": "Ingestion",
+              "serviceId": "svc-ingestion"
+            },
+            {
+              "x": 0,
+              "y": 160,
+              "id": "node-info-algorithm",
+              "type": "service",
+              "label": "Info Algorithm",
+              "serviceId": "svc-info-algorithm"
+            },
+            {
+              "x": 0,
+              "y": 320,
+              "id": "node-info-fusion-suggest",
+              "type": "service",
+              "label": "Fusion · Suggest",
+              "serviceId": "svc-fusion"
+            },
+            {
+              "x": 0,
+              "y": 480,
+              "id": "node-info-assessment-wait",
+              "type": "wait",
+              "label": "Workflow Engine · Wait for Manual Decision",
+              "config": {
+                "signal": "manual-decision",
+                "timeoutMs": 120000,
+                "externalActor": {
+                  "url": "http://localhost:30185/",
+                  "name": "Info Assessment",
+                  "note": "External actor outside the workflow: Fusion creates the assessment todo after emitting fusion-suggestion; the operator selects a candidate and this console calls the engine wait complete/fail API.",
+                  "label": "Open manual decision console",
+                  "waitId": "wait:<taskid>:node-info-assessment-wait"
+                }
+              },
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 0,
+              "y": 720,
+              "id": "node-info-fusion-fused",
+              "type": "service",
+              "label": "Fusion · Fused",
+              "serviceId": "svc-fusion"
+            },
+            {
+              "x": -263.53125,
+              "y": 876.0234375,
+              "id": "node-info-assessment-online",
+              "type": "service",
+              "label": "Info Assessment · Online",
+              "serviceId": "svc-info-assessment"
+            },
+            {
+              "x": 288,
+              "y": 880,
+              "id": "node-info-distribution",
+              "end": true,
+              "type": "service",
+              "label": "Distribution",
+              "serviceId": "svc-distribution"
+            }
+          ]
+        }
+      },
+      {
+        "id": "flow-order-saga",
+        "name": "Saga Process",
+        "graph": {
+          "edges": [
+            {
+              "id": "edge-confirm-order",
+              "to": "node-confirmed",
+              "from": "node-order-comp",
+              "type": "call",
+              "tagId": "tag-confirm-order",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-confirm"
+            },
+            {
+              "id": "edge-reserve-stock",
+              "to": "node-inventory",
+              "from": "node-order",
+              "type": "call",
+              "tagId": "tag-reserve-stock",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-inventory-reserve"
+            },
+            {
+              "id": "edge-charge-payment",
+              "to": "node-payment",
+              "from": "node-order",
+              "type": "call",
+              "tagId": "tag-charge-payment",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-payment-charge"
+            },
+            {
+              "id": "edge-redeem-coupon",
+              "to": "node-coupon",
+              "from": "node-order",
+              "type": "call",
+              "tagId": "tag-redeem-coupon",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-coupon-redeem"
+            },
+            {
+              "id": "edge-trigger-compensation",
+              "to": "node-order-exec",
+              "from": "node-order-comp",
+              "type": "call",
+              "tagId": "tag-trigger-compensation",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-workflow-compensate-start"
+            },
+            {
+              "id": "edge-release-stock",
+              "to": "node-stock-undo",
+              "from": "node-order-exec",
+              "type": "call",
+              "tagId": "tag-release-stock",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-inventory-release"
+            },
+            {
+              "id": "edge-refund-payment",
+              "to": "node-payment-undo",
+              "from": "node-order-exec",
+              "type": "call",
+              "tagId": "tag-refund-payment",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-payment-refund"
+            },
+            {
+              "id": "edge-restore-coupon",
+              "to": "node-coupon-undo",
+              "from": "node-order-exec",
+              "type": "call",
+              "tagId": "tag-restore-coupon",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-coupon-restore"
+            },
+            {
+              "id": "edge-compensate-order",
+              "to": "node-cancelled",
+              "from": "node-order-exec",
+              "type": "call",
+              "tagId": "tag-compensate-order",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-compensate"
+            }
+          ],
+          "nodes": [
+            {
+              "x": 81.27580487178773,
+              "y": 495.69299198797387,
+              "id": "node-confirmed",
+              "end": true,
+              "type": "service",
+              "label": "Order Confirmed",
+              "serviceId": "svc-order"
+            },
+            {
+              "x": 80,
+              "y": 230,
+              "id": "node-inventory",
+              "type": "service",
+              "label": "Inventory · Reserve Stock",
+              "serviceId": "svc-inventory"
+            },
+            {
+              "x": 379.15625686277315,
+              "y": 151.43718237555868,
+              "id": "node-payment",
+              "type": "service",
+              "label": "Payment · Pre-authorize",
+              "serviceId": "svc-payment"
+            },
+            {
+              "x": 680,
+              "y": 230,
+              "id": "node-coupon",
+              "type": "service",
+              "label": "Coupon · Redeem",
+              "serviceId": "svc-coupon"
+            },
+            {
+              "x": 381.5456764295677,
+              "y": -117.18745641562064,
+              "id": "node-order",
+              "type": "service",
+              "label": "Order Service",
+              "serviceId": "svc-order"
+            },
+            {
+              "x": 378.7302196841921,
+              "y": 276.97067850050956,
+              "id": "node-order-comp",
+              "type": "service",
+              "label": "Workflow Engine · Saga Decision",
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 687.2704460981186,
+              "y": 486.5323522123675,
+              "id": "node-order-exec",
+              "type": "service",
+              "label": "Workflow Engine · Compensation",
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 118.12513102240607,
+              "y": 702.1882305419853,
+              "id": "node-stock-undo",
+              "type": "service",
+              "label": "Inventory · Release Stock",
+              "serviceId": "svc-inventory"
+            },
+            {
+              "x": 468.5660084185896,
+              "y": 765.415572362801,
+              "id": "node-payment-undo",
+              "type": "service",
+              "label": "Payment · Refund",
+              "serviceId": "svc-payment"
+            },
+            {
+              "x": 708.1546251227065,
+              "y": 855.4423911391507,
+              "id": "node-coupon-undo",
+              "type": "service",
+              "label": "Coupon · Restore",
+              "serviceId": "svc-coupon"
+            },
+            {
+              "x": 880.2255667346998,
+              "y": 736.3558691772113,
+              "id": "node-cancelled",
+              "end": true,
+              "type": "service",
+              "label": "Order Cancelled · Compensated",
+              "serviceId": "svc-order"
+            }
+          ]
+        }
+      },
+      {
+        "id": "flow-timer",
+        "name": "Timer Process",
+        "graph": {
+          "edges": [
+            {
+              "id": "edge-timer-request",
+              "to": "node-timer-engine",
+              "from": "node-timer-entry",
+              "type": "call",
+              "tagId": "tag-timer-request",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-workflow-timer-request"
+            },
+            {
+              "id": "edge-timer-fired",
+              "to": "node-timer-resumed",
+              "from": "node-timer-fired",
+              "type": "call",
+              "tagId": "tag-timer-fired",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-timer-due"
+            },
+            {
+              "id": "edge-timer-cancelled",
+              "to": "node-timer-terminated",
+              "from": "node-timer-cancelled",
+              "type": "call",
+              "tagId": "tag-timer-cancelled",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-timer-cancelled"
+            }
+          ],
+          "nodes": [
+            {
+              "x": 80,
+              "y": 70,
+              "id": "node-timer-entry",
+              "type": "service",
+              "label": "Timer Request",
+              "serviceId": "svc-ingestion"
+            },
+            {
+              "x": 80,
+              "y": 230,
+              "id": "node-timer-engine",
+              "type": "service",
+              "label": "Workflow Engine · Durable Timer",
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 680,
+              "y": 70,
+              "id": "node-timer-fired",
+              "type": "service",
+              "label": "Timer Fired · Emit",
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 679.1107394281438,
+              "y": 252.36873075251185,
+              "id": "node-timer-resumed",
+              "end": true,
+              "type": "service",
+              "label": "Order Service · Resumed",
+              "serviceId": "svc-order"
+            },
+            {
+              "x": 380,
+              "y": 70,
+              "id": "node-timer-cancelled",
+              "type": "service",
+              "label": "Timer Cancelled · Emit",
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 379.9701882845187,
+              "y": 244.01970013947005,
+              "id": "node-timer-terminated",
+              "end": true,
+              "type": "service",
+              "label": "Order Service · Cancelled",
+              "serviceId": "svc-order"
+            }
+          ]
+        }
+      },
+      {
+        "id": "flow-batch",
+        "name": "Batch Process",
+        "graph": {
+          "edges": [
+            {
+              "id": "edge-fanout-request",
+              "to": "node-batch-fanout",
+              "from": "node-batch-entry",
+              "type": "call",
+              "tagId": "tag-fanout-request",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-workflow-fanout-request"
+            },
+            {
+              "id": "edge-fanout-item",
+              "to": "node-batch-item",
+              "from": "node-batch-fanout",
+              "role": "each",
+              "type": "call",
+              "tagId": "tag-fanout-item",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-distribution-final"
+            },
+            {
+              "id": "edge-fanout-done",
+              "to": "node-batch-done",
+              "from": "node-batch-fanout",
+              "role": "after",
+              "type": "call",
+              "tagId": "tag-fanout-done",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-confirm"
+            }
+          ],
+          "nodes": [
+            {
+              "x": 221.762035472973,
+              "y": 54.360923423423415,
+              "id": "node-batch-entry",
+              "type": "service",
+              "label": "Batch Request",
+              "serviceId": "svc-ingestion"
+            },
+            {
+              "x": 221.6381615990991,
+              "y": 232.0826295045045,
+              "id": "node-batch-fanout",
+              "type": "foreach",
+              "label": "Workflow Engine · Dynamic Fan-out",
+              "config": {
+                "join": "all",
+                "items": "$.items",
+                "maxItems": 50
+              },
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 380,
+              "y": 390,
+              "id": "node-batch-item",
+              "type": "service",
+              "label": "Distribution · Per Item",
+              "serviceId": "svc-distribution"
+            },
+            {
+              "x": 80,
+              "y": 390,
+              "id": "node-batch-done",
+              "end": true,
+              "type": "service",
+              "label": "Order Service · Aggregated",
+              "serviceId": "svc-order"
+            }
+          ]
+        }
+      },
+      {
+        "id": "flow-resilience",
+        "name": "Resilience Process",
+        "graph": {
+          "edges": [
+            {
+              "id": "edge-resilience-request",
+              "to": "node-resilience-fanout",
+              "from": "node-resilience-entry",
+              "type": "call",
+              "tagId": "tag-resilience-request",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-workflow-fanout-request"
+            },
+            {
+              "id": "edge-resilience-item",
+              "to": "node-resilience-item",
+              "from": "node-resilience-fanout",
+              "role": "each",
+              "type": "call",
+              "retry": {
+                "backoffMs": 200,
+                "maxAttempts": 4,
+                "maxBackoffMs": 1000,
+                "retryableStatus": [
+                  408,
+                  425,
+                  429,
+                  500,
+                  502,
+                  503,
+                  504
+                ],
+                "nonRetryableStatus": [
+                  409
+                ]
+              },
+              "tagId": "tag-resilience-item",
+              "weight": 100,
+              "enabled": true,
+              "timeoutMs": 1500,
+              "conditions": [],
+              "interfaceId": "if-order-resilience"
+            },
+            {
+              "id": "edge-resilience-done",
+              "to": "node-resilience-done",
+              "from": "node-resilience-fanout",
+              "role": "after",
+              "type": "call",
+              "tagId": "tag-resilience-done",
+              "weight": 100,
+              "enabled": true,
+              "conditions": [],
+              "interfaceId": "if-order-confirm"
+            }
+          ],
+          "nodes": [
+            {
+              "x": 229.32995495495496,
+              "y": 59.41652590090088,
+              "id": "node-resilience-entry",
+              "type": "service",
+              "label": "Resilience Request",
+              "serviceId": "svc-ingestion"
+            },
+            {
+              "x": 228.9080095720721,
+              "y": 230.8826013513514,
+              "id": "node-resilience-fanout",
+              "type": "foreach",
+              "label": "Workflow Engine · Retryable Fan-out",
+              "config": {
+                "join": "all",
+                "items": "$.items",
+                "maxItems": 20
+              },
+              "serviceId": "svc-workflow"
+            },
+            {
+              "x": 380,
+              "y": 390,
+              "id": "node-resilience-item",
+              "type": "service",
+              "label": "Order Service · Resilience Step",
+              "serviceId": "svc-order"
+            },
+            {
+              "x": 80,
+              "y": 390,
+              "id": "node-resilience-done",
+              "end": true,
+              "type": "service",
+              "label": "Order Service · Completed",
+              "serviceId": "svc-order"
+            }
+          ]
+        }
+      }
+    ],
+    "_graph": {
+      "edges": [
+        {
+          "id": "edge-resilience-request",
+          "to": "node-resilience-fanout",
+          "from": "node-resilience-entry",
+          "type": "call",
+          "tagId": "tag-resilience-request",
+          "weight": 100,
+          "enabled": true,
+          "conditions": [],
+          "interfaceId": "if-workflow-fanout-request"
+        },
+        {
+          "id": "edge-resilience-item",
+          "to": "node-resilience-item",
+          "from": "node-resilience-fanout",
+          "role": "each",
+          "type": "call",
+          "retry": {
+            "backoffMs": 200,
+            "maxAttempts": 4,
+            "maxBackoffMs": 1000,
+            "retryableStatus": [
+              408,
+              425,
+              429,
+              500,
+              502,
+              503,
+              504
+            ],
+            "nonRetryableStatus": [
+              409
+            ]
+          },
+          "tagId": "tag-resilience-item",
+          "weight": 100,
+          "enabled": true,
+          "timeoutMs": 1500,
+          "conditions": [],
+          "interfaceId": "if-order-resilience"
+        },
+        {
+          "id": "edge-resilience-done",
+          "to": "node-resilience-done",
+          "from": "node-resilience-fanout",
+          "role": "after",
+          "type": "call",
+          "tagId": "tag-resilience-done",
+          "weight": 100,
+          "enabled": true,
+          "conditions": [],
+          "interfaceId": "if-order-confirm"
+        }
+      ],
+      "nodes": [
+        {
+          "x": 229.32995495495496,
+          "y": 59.41652590090088,
+          "id": "node-resilience-entry",
+          "type": "service",
+          "label": "Resilience Request",
+          "serviceId": "svc-ingestion"
+        },
+        {
+          "x": 228.9080095720721,
+          "y": 230.8826013513514,
+          "id": "node-resilience-fanout",
+          "type": "foreach",
+          "label": "Workflow Engine · Retryable Fan-out",
+          "config": {
+            "join": "all",
+            "items": "$.items",
+            "maxItems": 20
+          },
+          "serviceId": "svc-workflow"
+        },
+        {
+          "x": 380,
+          "y": 390,
+          "id": "node-resilience-item",
+          "type": "service",
+          "label": "Order Service · Resilience Step",
+          "serviceId": "svc-order"
+        },
+        {
+          "x": 80,
+          "y": 390,
+          "id": "node-resilience-done",
+          "end": true,
+          "type": "service",
+          "label": "Order Service · Completed",
+          "serviceId": "svc-order"
+        }
+      ]
+    },
     "services": [
       {
         "id": "svc-ingestion",
         "name": "Ingestion",
-        "address": "listen-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "listen-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-ingestion-output",
@@ -776,8 +1803,8 @@
       {
         "id": "svc-info-algorithm",
         "name": "Info Algorithm",
-        "address": "info-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "info-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-info-algorithm-processInfo",
@@ -791,8 +1818,8 @@
       {
         "id": "svc-fusion",
         "name": "Fusion",
-        "address": "fusion-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "fusion-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-fusion-processInfo",
@@ -813,8 +1840,8 @@
       {
         "id": "svc-info-assessment",
         "name": "Info Assessment",
-        "address": "info-assessment-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "info-assessment-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-info-suggestion",
@@ -835,8 +1862,8 @@
       {
         "id": "svc-distribution",
         "name": "Distribution",
-        "address": "branch-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "branch-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-distribution-final",
@@ -850,8 +1877,8 @@
       {
         "id": "svc-order",
         "name": "Order Service",
-        "address": "listen-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "listen-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-order-ingest",
@@ -900,8 +1927,8 @@
       {
         "id": "svc-inventory",
         "name": "Inventory Service",
-        "address": "info-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "info-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-inventory-reserve",
@@ -922,8 +1949,8 @@
       {
         "id": "svc-payment",
         "name": "Payment Service",
-        "address": "algorithm-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "algorithm-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-payment-charge",
@@ -944,8 +1971,8 @@
       {
         "id": "svc-coupon",
         "name": "Coupon Service",
-        "address": "branch-service.default.svc.cluster.local",
         "port": 8080,
+        "address": "branch-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-coupon-redeem",
@@ -966,8 +1993,8 @@
       {
         "id": "svc-workflow",
         "name": "Workflow Engine",
-        "address": "listen-service.default.svc.cluster.local",
         "port": 80,
+        "address": "listen-service.default.svc.cluster.local",
         "interfaces": [
           {
             "id": "if-workflow-compensate-start",
@@ -981,945 +2008,56 @@
             "name": "requestTimer",
             "path": "/api/v1/timers/request",
             "method": "POST",
-            "description": "StartTimer command routed to flow-engine handled by flow-engine as a durable timer activity"
+            "description": "Envoy-interceptable StartTimer command handled by flow-engine as a durable timer activity"
           },
           {
             "id": "if-workflow-wait-request",
             "name": "waitRequest",
             "path": "/api/v1/waits/request",
             "method": "POST",
-            "description": "wait command routed to flow-engine handled by flow-engine as a durable wait activity"
+            "description": "Envoy-interceptable wait command handled by flow-engine as a durable wait activity"
           },
           {
             "id": "if-workflow-fanout-request",
             "name": "fanoutRequest",
             "path": "/api/v1/fanout/request",
             "method": "POST",
-            "description": "fan-out command routed to flow-engine expanded by flow-engine into N durable item activities"
+            "description": "Envoy-interceptable fan-out command expanded by flow-engine into N durable item activities"
+          }
+        ]
+      },
+      {
+        "id": "svc-info-ml",
+        "name": "Info Algorithm · ML",
+        "port": 8080,
+        "address": "info-ml-service.default.svc.cluster.local",
+        "interfaces": [
+          {
+            "id": "if-info-ml-processInfo",
+            "name": "processInfo",
+            "path": "/processInfo",
+            "method": "POST",
+            "description": ""
+          }
+        ]
+      },
+      {
+        "id": "svc-info-rules",
+        "name": "Info Algorithm · Rules",
+        "port": 8080,
+        "address": "info-rules-service.default.svc.cluster.local",
+        "interfaces": [
+          {
+            "id": "if-info-rules-processInfo",
+            "name": "processInfo",
+            "path": "/processInfo",
+            "method": "POST",
+            "description": ""
           }
         ]
       }
     ],
-    "tags": [
-      {
-        "id": "tag-info",
-        "name": "info",
-        "description": "Ingestion emits to the Info Algorithm",
-        "producer": "svc-ingestion",
-        "slot": "ingest",
-        "flow": "info"
-      },
-      {
-        "id": "tag-infoInfo",
-        "name": "infoInfo",
-        "description": "Info Algorithm emits to Fusion /processInfo",
-        "producer": "svc-info-algorithm",
-        "slot": "process",
-        "flow": "*"
-      },
-      {
-        "id": "tag-fusion-suggestion",
-        "name": "fusion-suggestion",
-        "description": "Fusion -> Workflow Engine: park the task on a wait node until an operator confirms a candidate",
-        "producer": "svc-fusion",
-        "slot": "suggestion",
-        "flow": "*"
-      },
-      {
-        "id": "tag-decision",
-        "name": "decision",
-        "description": "Info Assessment emits the selected decision to Fusion /fuseDecision",
-        "producer": "svc-info-assessment",
-        "slot": "decision",
-        "flow": "*"
-      },
-      {
-        "id": "tag-fusion-info",
-        "name": "fusion-info",
-        "description": "Fusion emits fusionInfo to Info Assessment /publishInfo and Distribution /distributeInfo",
-        "producer": "svc-fusion",
-        "slot": "info",
-        "flow": "*"
-      },
-      {
-        "id": "tag-reserve-stock",
-        "name": "reserve-stock",
-        "description": "Order → Inventory: reserve stock",
-        "producer": "svc-order",
-        "slot": "step-stock",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-charge-payment",
-        "name": "charge-payment",
-        "description": "Order → Payment: pre-authorize charge",
-        "producer": "svc-order",
-        "slot": "step-payment",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-redeem-coupon",
-        "name": "redeem-coupon",
-        "description": "Order → Coupon: redeem coupon",
-        "producer": "svc-order",
-        "slot": "step-coupon",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-restore-coupon",
-        "name": "restore-coupon",
-        "description": "Compensation: restore coupon",
-        "producer": "svc-order",
-        "slot": "undo-coupon",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-refund-payment",
-        "name": "refund-payment",
-        "description": "Compensation: refund payment",
-        "producer": "svc-order",
-        "slot": "undo-payment",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-release-stock",
-        "name": "release-stock",
-        "description": "Compensation: release reserved stock",
-        "producer": "svc-order",
-        "slot": "undo-stock",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-trigger-compensation",
-        "name": "trigger-compensation",
-        "description": "Order → Compensation: hand off branch results",
-        "producer": "svc-order",
-        "slot": "compensation-trigger",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-confirm-order",
-        "name": "confirm-order",
-        "description": "All three steps succeeded; order confirmed",
-        "producer": "svc-order",
-        "slot": "confirm",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-compensate-order",
-        "name": "compensate-order",
-        "description": "Succeeded steps compensated in reverse order",
-        "producer": "svc-order",
-        "slot": "compensate",
-        "flow": "saga"
-      },
-      {
-        "id": "tag-timer-request",
-        "name": "timer-request",
-        "description": "Listener → Workflow Engine · Durable Timer (StartTimer command routed to flow-engine)",
-        "producer": "svc-ingestion",
-        "slot": "ingest",
-        "flow": "timer"
-      },
-      {
-        "id": "tag-timer-fired",
-        "name": "timer-fired",
-        "description": "Workflow Engine · Durable Timer → Order Service: resume after fire_at",
-        "producer": "svc-workflow",
-        "slot": "fire",
-        "flow": "timer"
-      },
-      {
-        "id": "tag-timer-cancelled",
-        "name": "timer-cancelled",
-        "description": "Workflow Engine · Durable Timer → Order Service: timer cancelled before fire_at",
-        "producer": "svc-workflow",
-        "slot": "cancel",
-        "flow": "timer"
-      },
-      {
-        "id": "tag-fanout-request",
-        "name": "fanout-request",
-        "description": "Listener -> Workflow Engine: expand the runtime items array into durable fan-out activities",
-        "producer": "svc-ingestion",
-        "slot": "ingest",
-        "flow": "batch"
-      },
-      {
-        "id": "tag-fanout-item",
-        "name": "fanout-item",
-        "description": "Workflow Engine -> Distribution: one dynamic fan-out item call",
-        "producer": "svc-workflow",
-        "slot": "each",
-        "flow": "batch"
-      },
-      {
-        "id": "tag-fanout-done",
-        "name": "fanout-done",
-        "description": "Workflow Engine -> Order Service: aggregated item results emitted once after the join",
-        "producer": "svc-workflow",
-        "slot": "after",
-        "flow": "batch"
-      },
-      {
-        "id": "tag-resilience-request",
-        "name": "resilience-request",
-        "description": "Listener -> Workflow Engine: expand resilience items into retryable fan-out steps",
-        "producer": "svc-ingestion",
-        "slot": "ingest",
-        "flow": "resilience"
-      },
-      {
-        "id": "tag-resilience-item",
-        "name": "resilience-item",
-        "description": "Workflow Engine -> Order Service: one retryable resilience step (edge timeout + retry policy)",
-        "producer": "svc-workflow",
-        "slot": "each",
-        "flow": "resilience"
-      },
-      {
-        "id": "tag-resilience-done",
-        "name": "resilience-done",
-        "description": "Workflow Engine -> Order Service: aggregate of all retried steps after the join",
-        "producer": "svc-workflow",
-        "slot": "after",
-        "flow": "resilience"
-      }
-    ],
-    "graphVersion": 5,
-    "_graph": {
-      "nodes": [
-        {
-          "id": "node-resilience-entry",
-          "type": "service",
-          "serviceId": "svc-ingestion",
-          "x": 229.32995495495496,
-          "y": 59.41652590090088,
-          "label": "Resilience Request"
-        },
-        {
-          "id": "node-resilience-fanout",
-          "type": "foreach",
-          "serviceId": "svc-workflow",
-          "x": 228.9080095720721,
-          "y": 230.8826013513514,
-          "label": "Workflow Engine · Retryable Fan-out",
-          "config": {
-            "items": "$.items",
-            "join": "all",
-            "maxItems": 20
-          }
-        },
-        {
-          "id": "node-resilience-item",
-          "type": "service",
-          "serviceId": "svc-order",
-          "x": 380,
-          "y": 390,
-          "label": "Order Service · Resilience Step"
-        },
-        {
-          "id": "node-resilience-done",
-          "type": "service",
-          "serviceId": "svc-order",
-          "x": 80,
-          "y": 390,
-          "label": "Order Service · Completed",
-          "end": true
-        }
-      ],
-      "edges": [
-        {
-          "id": "edge-resilience-request",
-          "type": "call",
-          "from": "node-resilience-entry",
-          "to": "node-resilience-fanout",
-          "tagId": "tag-resilience-request",
-          "interfaceId": "if-workflow-fanout-request",
-          "weight": 100,
-          "enabled": true,
-          "conditions": []
-        },
-        {
-          "id": "edge-resilience-item",
-          "type": "call",
-          "from": "node-resilience-fanout",
-          "to": "node-resilience-item",
-          "tagId": "tag-resilience-item",
-          "interfaceId": "if-order-resilience",
-          "weight": 100,
-          "enabled": true,
-          "conditions": [],
-          "role": "each",
-          "timeoutMs": 1500,
-          "retry": {
-            "maxAttempts": 4,
-            "backoffMs": 200,
-            "maxBackoffMs": 1000,
-            "retryableStatus": [
-              408,
-              425,
-              429,
-              500,
-              502,
-              503,
-              504
-            ],
-            "nonRetryableStatus": [
-              409
-            ]
-          }
-        },
-        {
-          "id": "edge-resilience-done",
-          "type": "call",
-          "from": "node-resilience-fanout",
-          "to": "node-resilience-done",
-          "tagId": "tag-resilience-done",
-          "interfaceId": "if-order-confirm",
-          "weight": 100,
-          "enabled": true,
-          "conditions": [],
-          "role": "after"
-        }
-      ]
-    },
-    "_flows": [
-      {
-        "id": "flow-manual",
-        "name": "Manual Process",
-        "graph": {
-          "nodes": [
-            {
-              "id": "node-info-ingest",
-              "type": "service",
-              "serviceId": "svc-ingestion",
-              "x": 0,
-              "y": 0,
-              "label": "Ingestion"
-            },
-            {
-              "id": "node-info-algorithm",
-              "type": "service",
-              "serviceId": "svc-info-algorithm",
-              "x": 0,
-              "y": 160,
-              "label": "Info Algorithm"
-            },
-            {
-              "id": "node-info-fusion-suggest",
-              "type": "service",
-              "serviceId": "svc-fusion",
-              "x": 0,
-              "y": 320,
-              "label": "Fusion · Suggest"
-            },
-            {
-              "id": "node-info-assessment-wait",
-              "type": "wait",
-              "serviceId": "svc-workflow",
-              "x": 0,
-              "y": 480,
-              "label": "Workflow Engine · Wait for Manual Decision",
-              "config": {
-                "timeoutMs": 120000,
-                "signal": "manual-decision",
-                "externalActor": {
-                  "name": "Info Assessment",
-                  "url": "http://localhost:30185/",
-                  "label": "Open manual decision console",
-                  "note": "External actor outside the workflow: Fusion creates the assessment todo after emitting fusion-suggestion; the operator selects a candidate and this console calls the engine wait complete/fail API.",
-                  "waitId": "wait:<taskid>:node-info-assessment-wait"
-                }
-              }
-            },
-            {
-              "id": "node-info-fusion-fused",
-              "type": "service",
-              "serviceId": "svc-fusion",
-              "x": 0,
-              "y": 720,
-              "label": "Fusion · Fused"
-            },
-            {
-              "id": "node-info-assessment-online",
-              "type": "service",
-              "serviceId": "svc-info-assessment",
-              "x": -263.53125,
-              "y": 876.0234375,
-              "label": "Info Assessment · Online"
-            },
-            {
-              "id": "node-info-distribution",
-              "type": "service",
-              "serviceId": "svc-distribution",
-              "x": 288,
-              "y": 880,
-              "label": "Distribution",
-              "end": true
-            }
-          ],
-          "edges": [
-            {
-              "id": "edge-info",
-              "type": "call",
-              "from": "node-info-ingest",
-              "to": "node-info-algorithm",
-              "tagId": "tag-info",
-              "interfaceId": "if-info-algorithm-processInfo",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-infoInfo",
-              "type": "call",
-              "from": "node-info-algorithm",
-              "to": "node-info-fusion-suggest",
-              "tagId": "tag-infoInfo",
-              "interfaceId": "if-fusion-processInfo",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-fusion-suggestion",
-              "type": "call",
-              "from": "node-info-fusion-suggest",
-              "to": "node-info-assessment-wait",
-              "tagId": "tag-fusion-suggestion",
-              "interfaceId": "if-workflow-wait-request",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-decision",
-              "type": "call",
-              "from": "node-info-assessment-wait",
-              "to": "node-info-fusion-fused",
-              "tagId": "tag-decision",
-              "interfaceId": "if-fusion-decision",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-fusion-info-assessment",
-              "type": "call",
-              "from": "node-info-fusion-fused",
-              "to": "node-info-assessment-online",
-              "tagId": "tag-fusion-info",
-              "interfaceId": "if-info-online",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [
-                {
-                  "source": "header",
-                  "name": "x-fanout",
-                  "op": "eq",
-                  "value": "assessment"
-                }
-              ]
-            },
-            {
-              "id": "edge-fusion-info-distribution",
-              "type": "call",
-              "from": "node-info-fusion-fused",
-              "to": "node-info-distribution",
-              "tagId": "tag-fusion-info",
-              "interfaceId": "if-distribution-final",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [
-                {
-                  "source": "header",
-                  "name": "x-fanout",
-                  "op": "eq",
-                  "value": "distribution"
-                }
-              ]
-            }
-          ]
-        }
-      },
-      {
-        "id": "flow-order-saga",
-        "name": "Saga Process",
-        "graph": {
-          "nodes": [
-            {
-              "id": "node-confirmed",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 81.27580487178773,
-              "y": 495.69299198797387,
-              "label": "Order Confirmed",
-              "end": true
-            },
-            {
-              "id": "node-inventory",
-              "type": "service",
-              "serviceId": "svc-inventory",
-              "x": 80,
-              "y": 230,
-              "label": "Inventory · Reserve Stock"
-            },
-            {
-              "id": "node-payment",
-              "type": "service",
-              "serviceId": "svc-payment",
-              "x": 379.15625686277315,
-              "y": 151.43718237555868,
-              "label": "Payment · Pre-authorize"
-            },
-            {
-              "id": "node-coupon",
-              "type": "service",
-              "serviceId": "svc-coupon",
-              "x": 680,
-              "y": 230,
-              "label": "Coupon · Redeem"
-            },
-            {
-              "id": "node-order",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 381.5456764295677,
-              "y": -117.18745641562064,
-              "label": "Order Service"
-            },
-            {
-              "id": "node-order-comp",
-              "type": "service",
-              "serviceId": "svc-workflow",
-              "x": 378.7302196841921,
-              "y": 276.97067850050956,
-              "label": "Workflow Engine · Saga Decision"
-            },
-            {
-              "id": "node-order-exec",
-              "type": "service",
-              "serviceId": "svc-workflow",
-              "x": 687.2704460981186,
-              "y": 486.5323522123675,
-              "label": "Workflow Engine · Compensation"
-            },
-            {
-              "id": "node-stock-undo",
-              "type": "service",
-              "serviceId": "svc-inventory",
-              "x": 118.12513102240607,
-              "y": 702.1882305419853,
-              "label": "Inventory · Release Stock"
-            },
-            {
-              "id": "node-payment-undo",
-              "type": "service",
-              "serviceId": "svc-payment",
-              "x": 468.5660084185896,
-              "y": 765.415572362801,
-              "label": "Payment · Refund"
-            },
-            {
-              "id": "node-coupon-undo",
-              "type": "service",
-              "serviceId": "svc-coupon",
-              "x": 708.1546251227065,
-              "y": 855.4423911391507,
-              "label": "Coupon · Restore"
-            },
-            {
-              "id": "node-cancelled",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 880.2255667346998,
-              "y": 736.3558691772113,
-              "label": "Order Cancelled · Compensated",
-              "end": true
-            }
-          ],
-          "edges": [
-            {
-              "id": "edge-confirm-order",
-              "type": "call",
-              "from": "node-order-comp",
-              "to": "node-confirmed",
-              "tagId": "tag-confirm-order",
-              "interfaceId": "if-order-confirm",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-reserve-stock",
-              "type": "call",
-              "from": "node-order",
-              "to": "node-inventory",
-              "tagId": "tag-reserve-stock",
-              "interfaceId": "if-inventory-reserve",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-charge-payment",
-              "type": "call",
-              "from": "node-order",
-              "to": "node-payment",
-              "tagId": "tag-charge-payment",
-              "interfaceId": "if-payment-charge",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-redeem-coupon",
-              "type": "call",
-              "from": "node-order",
-              "to": "node-coupon",
-              "tagId": "tag-redeem-coupon",
-              "interfaceId": "if-coupon-redeem",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-trigger-compensation",
-              "type": "call",
-              "from": "node-order-comp",
-              "to": "node-order-exec",
-              "tagId": "tag-trigger-compensation",
-              "interfaceId": "if-workflow-compensate-start",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-release-stock",
-              "type": "call",
-              "from": "node-order-exec",
-              "to": "node-stock-undo",
-              "tagId": "tag-release-stock",
-              "interfaceId": "if-inventory-release",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-refund-payment",
-              "type": "call",
-              "from": "node-order-exec",
-              "to": "node-payment-undo",
-              "tagId": "tag-refund-payment",
-              "interfaceId": "if-payment-refund",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-restore-coupon",
-              "type": "call",
-              "from": "node-order-exec",
-              "to": "node-coupon-undo",
-              "tagId": "tag-restore-coupon",
-              "interfaceId": "if-coupon-restore",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-compensate-order",
-              "type": "call",
-              "from": "node-order-exec",
-              "to": "node-cancelled",
-              "tagId": "tag-compensate-order",
-              "interfaceId": "if-order-compensate",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            }
-          ]
-        }
-      },
-      {
-        "id": "flow-timer",
-        "name": "Timer Process",
-        "graph": {
-          "nodes": [
-            {
-              "id": "node-timer-entry",
-              "type": "service",
-              "serviceId": "svc-ingestion",
-              "x": 80,
-              "y": 70,
-              "label": "Timer Request"
-            },
-            {
-              "id": "node-timer-engine",
-              "type": "service",
-              "serviceId": "svc-workflow",
-              "x": 80,
-              "y": 230,
-              "label": "Workflow Engine · Durable Timer"
-            },
-            {
-              "id": "node-timer-fired",
-              "type": "service",
-              "serviceId": "svc-workflow",
-              "x": 680,
-              "y": 70,
-              "label": "Timer Fired · Emit"
-            },
-            {
-              "id": "node-timer-resumed",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 679.1107394281438,
-              "y": 252.36873075251185,
-              "label": "Order Service · Resumed",
-              "end": true
-            },
-            {
-              "id": "node-timer-cancelled",
-              "type": "service",
-              "serviceId": "svc-workflow",
-              "x": 380,
-              "y": 70,
-              "label": "Timer Cancelled · Emit"
-            },
-            {
-              "id": "node-timer-terminated",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 379.9701882845187,
-              "y": 244.01970013947005,
-              "label": "Order Service · Cancelled",
-              "end": true
-            }
-          ],
-          "edges": [
-            {
-              "id": "edge-timer-request",
-              "type": "call",
-              "from": "node-timer-entry",
-              "to": "node-timer-engine",
-              "tagId": "tag-timer-request",
-              "interfaceId": "if-workflow-timer-request",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-timer-fired",
-              "type": "call",
-              "from": "node-timer-fired",
-              "to": "node-timer-resumed",
-              "tagId": "tag-timer-fired",
-              "interfaceId": "if-order-timer-due",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-timer-cancelled",
-              "type": "call",
-              "from": "node-timer-cancelled",
-              "to": "node-timer-terminated",
-              "tagId": "tag-timer-cancelled",
-              "interfaceId": "if-order-timer-cancelled",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            }
-          ]
-        }
-      },
-      {
-        "id": "flow-batch",
-        "name": "Batch Process",
-        "graph": {
-          "nodes": [
-            {
-              "id": "node-batch-entry",
-              "type": "service",
-              "serviceId": "svc-ingestion",
-              "x": 221.762035472973,
-              "y": 54.360923423423415,
-              "label": "Batch Request"
-            },
-            {
-              "id": "node-batch-fanout",
-              "type": "foreach",
-              "serviceId": "svc-workflow",
-              "x": 221.6381615990991,
-              "y": 232.0826295045045,
-              "label": "Workflow Engine · Dynamic Fan-out",
-              "config": {
-                "items": "$.items",
-                "join": "all",
-                "maxItems": 50
-              }
-            },
-            {
-              "id": "node-batch-item",
-              "type": "service",
-              "serviceId": "svc-distribution",
-              "x": 380,
-              "y": 390,
-              "label": "Distribution · Per Item"
-            },
-            {
-              "id": "node-batch-done",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 80,
-              "y": 390,
-              "label": "Order Service · Aggregated",
-              "end": true
-            }
-          ],
-          "edges": [
-            {
-              "id": "edge-fanout-request",
-              "type": "call",
-              "from": "node-batch-entry",
-              "to": "node-batch-fanout",
-              "tagId": "tag-fanout-request",
-              "interfaceId": "if-workflow-fanout-request",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-fanout-item",
-              "type": "call",
-              "from": "node-batch-fanout",
-              "to": "node-batch-item",
-              "tagId": "tag-fanout-item",
-              "interfaceId": "if-distribution-final",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [],
-              "role": "each"
-            },
-            {
-              "id": "edge-fanout-done",
-              "type": "call",
-              "from": "node-batch-fanout",
-              "to": "node-batch-done",
-              "tagId": "tag-fanout-done",
-              "interfaceId": "if-order-confirm",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [],
-              "role": "after"
-            }
-          ]
-        }
-      },
-      {
-        "id": "flow-resilience",
-        "name": "Resilience Process",
-        "graph": {
-          "nodes": [
-            {
-              "id": "node-resilience-entry",
-              "type": "service",
-              "serviceId": "svc-ingestion",
-              "x": 229.32995495495496,
-              "y": 59.41652590090088,
-              "label": "Resilience Request"
-            },
-            {
-              "id": "node-resilience-fanout",
-              "type": "foreach",
-              "serviceId": "svc-workflow",
-              "x": 228.9080095720721,
-              "y": 230.8826013513514,
-              "label": "Workflow Engine · Retryable Fan-out",
-              "config": {
-                "items": "$.items",
-                "join": "all",
-                "maxItems": 20
-              }
-            },
-            {
-              "id": "node-resilience-item",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 380,
-              "y": 390,
-              "label": "Order Service · Resilience Step"
-            },
-            {
-              "id": "node-resilience-done",
-              "type": "service",
-              "serviceId": "svc-order",
-              "x": 80,
-              "y": 390,
-              "label": "Order Service · Completed",
-              "end": true
-            }
-          ],
-          "edges": [
-            {
-              "id": "edge-resilience-request",
-              "type": "call",
-              "from": "node-resilience-entry",
-              "to": "node-resilience-fanout",
-              "tagId": "tag-resilience-request",
-              "interfaceId": "if-workflow-fanout-request",
-              "weight": 100,
-              "enabled": true,
-              "conditions": []
-            },
-            {
-              "id": "edge-resilience-item",
-              "type": "call",
-              "from": "node-resilience-fanout",
-              "to": "node-resilience-item",
-              "tagId": "tag-resilience-item",
-              "interfaceId": "if-order-resilience",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [],
-              "role": "each",
-              "timeoutMs": 1500,
-              "retry": {
-                "maxAttempts": 4,
-                "backoffMs": 200,
-                "maxBackoffMs": 1000,
-                "retryableStatus": [
-                  408,
-                  425,
-                  429,
-                  500,
-                  502,
-                  503,
-                  504
-                ],
-                "nonRetryableStatus": [
-                  409
-                ]
-              }
-            },
-            {
-              "id": "edge-resilience-done",
-              "type": "call",
-              "from": "node-resilience-fanout",
-              "to": "node-resilience-done",
-              "tagId": "tag-resilience-done",
-              "interfaceId": "if-order-confirm",
-              "weight": 100,
-              "enabled": true,
-              "conditions": [],
-              "role": "after"
-            }
-          ]
-        }
-      }
-    ]
+    "graphVersion": 5
   },
   "info": {
     "mode": "fast",

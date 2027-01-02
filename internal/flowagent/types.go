@@ -23,19 +23,51 @@ type Target struct {
 	Service string `json:"service"`
 	Port    uint32 `json:"port"`
 	Weight  uint32 `json:"weight"`
+	// Capability binds this physical target to a logical capability declared in
+	// the route's SelectorPolicy. A selector only ever picks capability IDs;
+	// the service:port binding stays deterministic and follows Kubernetes
+	// Service/EndpointSlice churn.
+	Capability string `json:"capability,omitempty"`
 	// When Rewrite is non-empty it is used as prefix_rewrite; for example "/" rewrites
 	// /output/order-created to /order-created.
 	Rewrite string           `json:"rewrite,omitempty"`
 	Match   []MatchCondition `json:"match,omitempty"`
 }
 
+// Capability is the metadata an analysis-driven selector scores. It describes
+// what a candidate can handle, not where it runs: the address lives in Target.
+type Capability struct {
+	ID        string   `json:"id"`
+	Label     string   `json:"label,omitempty"`
+	Strengths []string `json:"strengths,omitempty"`
+	Quality   float64  `json:"quality,omitempty"`
+	LatencyMS uint32   `json:"latency_ms,omitempty"`
+	Cost      float64  `json:"cost,omitempty"`
+}
+
+// SelectorPolicy turns a tag into a capability contract with a candidate set
+// that is chosen at runtime. Only the decision point is non-deterministic;
+// the physical binding below it remains the deterministic route table.
+type SelectorPolicy struct {
+	Contract      string       `json:"contract"`
+	Capabilities  []Capability `json:"capabilities"`
+	MinConfidence float64      `json:"min_confidence,omitempty"`
+	// Fallback is "weight" (default) or "first" and is used whenever the
+	// analysis output is missing, untrusted or below the confidence threshold.
+	Fallback string `json:"fallback,omitempty"`
+	// Shadow scores candidates and records the decision but still routes via
+	// the deterministic selector, so a new policy can be evaluated safely.
+	Shadow bool `json:"shadow,omitempty"`
+}
+
 // Route describes the mapping from a tag to downstream services.
 type Route struct {
-	Tag       string   `json:"tag"`
-	Targets   []Target `json:"targets"`
-	TimeoutMS uint32   `json:"timeout_ms,omitempty"`
-	Retries   uint32   `json:"retries,omitempty"`
-	Enabled   bool     `json:"enabled"`
+	Tag       string          `json:"tag"`
+	Targets   []Target        `json:"targets"`
+	Selector  *SelectorPolicy `json:"selector,omitempty"`
+	TimeoutMS uint32          `json:"timeout_ms,omitempty"`
+	Retries   uint32          `json:"retries,omitempty"`
+	Enabled   bool            `json:"enabled"`
 }
 
 const (

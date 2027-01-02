@@ -133,6 +133,32 @@
           while the other 5 run normally. <code>0</code> disables merging entirely. <code>1</code> is not allowed.
         </div>
       </div>
+      <div class="field" id="dispatchFields" hidden>
+        <label for="dataProfileInput">Data profile <span style="font-weight:400">(analysis result for the capability selector)</span></label>
+        <select id="dataProfileInput">
+          <option value="balanced">Balanced · baseline Info Algorithm</option>
+          <option value="precision">Precision · ML Algorithm (higher quality, slower)</option>
+          <option value="realtime">Realtime · Rules Algorithm (lowest latency)</option>
+          <option value="low-latency">Low latency · Rules Algorithm</option>
+          <option value="bulk">Bulk · Rules Algorithm (cheapest)</option>
+        </select>
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          The <code>info</code> tag is a data contract (<code>info.raw.v1</code>) with three registered processors.
+          The route's capability selector scores them against this profile plus priority; the chosen capability,
+          confidence and decision id are recorded on the trace. Leave <code>Balanced</code> to use the original algorithm.
+        </div>
+        <label for="selectorHintInput" style="margin-top:12px">Analysis hint <span style="font-weight:400">(optional, stands in for an LLM conclusion)</span></label>
+        <select id="selectorHintInput">
+          <option value="">None · let the local analysis decide</option>
+          <option value="baseline">baseline</option>
+          <option value="precision">precision</option>
+          <option value="realtime">realtime</option>
+        </select>
+        <div style="font-size:11px;color:var(--muted);margin-top:5px">
+          A structured capability id from an external analysis step. It is validated against the candidate whitelist;
+          an unknown value is ignored and the local scoring takes over.
+        </div>
+      </div>
       <div class="field" id="failBranchField" hidden>
         <label for="failBranchInput">Simulate failure <span style="font-weight:400">(optional)</span></label>
         <select id="failBranchInput">
@@ -283,6 +309,7 @@ function renderFlowOptions() {
   const isBatch = flow === "batch";
   const isResilience = flow === "resilience";
   $("mergeCountField").hidden = !isInfo;
+  $("dispatchFields").hidden = !isInfo;
   $("failBranchField").hidden = !isSaga;
   $("timerFields").hidden = !isTimer;
   $("manualFields").hidden = !isManual;
@@ -439,6 +466,7 @@ $("resetFormBtn").onclick = () => {
   $("timerDelayInput").value = "2000"; $("timerCancelInput").value = "0";
   $("autoConfirmInput").value = "1500"; $("manualTimeoutInput").value = "120000";
   $("batchSizeInput").value = "3"; $("retryModeInput").value = "recover";
+  $("dataProfileInput").value = "balanced"; $("selectorHintInput").value = "";
   $("result").hidden = true; $("emptyHint").hidden = false;
   $("autoMsg").textContent = ""; $("errorText").textContent = ""; $("clearMsg").textContent = "";
 };
@@ -534,6 +562,8 @@ $("launchBtn").onclick = async () => {
   if (flow === "resilience") {
     retryMode = $("retryModeInput").value || "recover";
   }
+  const dataProfile = flow === "info" ? $("dataProfileInput").value : "";
+  const selectorHint = flow === "info" ? $("selectorHintInput").value : "";
   const btn = $("launchBtn");
   btn.disabled = true; btn.textContent = "Launching " + count + "… (0/" + count + ")";
   $("emptyHint").hidden = true; $("result").hidden = false;
@@ -586,7 +616,9 @@ $("launchBtn").onclick = async () => {
       const retryLabel = d.flow === "resilience"
         ? " · Scenario: " + (d.retry_mode === "reject" ? "409 rejection (no retry)" : "503 + timeout retries")
         : "";
-      $("resultLine").textContent = "Flow: " + d.flow + " · Started: " + d.count + stopLabel + priorityLabel + mergeLabel + failLabel + undoFailLabel + timerLabel + manualLabel + batchLabel + retryLabel;
+      const profileLabel = d.data_profile ? " · Profile: " + d.data_profile : "";
+      const hintLabel = d.selector_hint ? " · Analysis hint: " + d.selector_hint : "";
+      $("resultLine").textContent = "Flow: " + d.flow + " · Started: " + d.count + stopLabel + priorityLabel + mergeLabel + failLabel + undoFailLabel + timerLabel + manualLabel + batchLabel + retryLabel + profileLabel + hintLabel;
       $("countText").textContent = d.count + " task" + (d.count === 1 ? "" : "s");
       $("taskChips").innerHTML = (d.taskids || []).map(id =>
         `<a class="chip" href="index.html?task=${encodeURIComponent(id)}" title="${esc(id)}">${esc(id)}</a>`).join("");
@@ -601,6 +633,7 @@ $("launchBtn").onclick = async () => {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         flow, count, stop_tag: $("stopTagInput").value, merge_count: mergeCount, priority,
+        ...(flow === "info" ? { data_profile: dataProfile, selector_hint: selectorHint } : {}),
         ...(flow === "saga" ? {
           saga_fail_branch: $("failBranchInput").value,
           saga_undo_fail_branch: $("undoFailBranchInput").value,

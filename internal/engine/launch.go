@@ -34,6 +34,9 @@ type StopNode struct {
 
 // FlowStopNodes lists the chain-specific stop points in emission order. The
 // page fetches this map so the UI and launch validation cannot drift apart.
+// LaunchDataProfiles are the allowed data_profile values on a launch request.
+var LaunchDataProfiles = []string{"balanced", "precision", "realtime", "low-latency", "bulk"}
+
 var FlowStopNodes = map[string][]StopNode{
 	"info": {
 		{Tag: "info", Label: "Info algorithm (/processInfo)"},
@@ -71,6 +74,8 @@ type launchRequest struct {
 	WaitTimeoutMS  int    `json:"wait_timeout_ms"`
 	BatchSize      int    `json:"batch_size"`
 	RetryMode      string `json:"retry_mode"`
+	DataProfile    string `json:"data_profile"`
+	SelectorHint   string `json:"selector_hint"`
 }
 
 type launchResult struct {
@@ -102,6 +107,10 @@ const (
 	// Resilience sample failure scenarios.
 	retryModeRecover = "recover"
 	retryModeReject  = "reject"
+	// Data profiles are the structured "analysis result" a Test Launch can
+	// attach to the info raw data. The route's capability selector scores its
+	// candidates against this feature; an empty profile means balanced.
+	maxSelectorHintLen = 64
 	// launchConcurrency bounds in-flight POSTs while still starting the whole
 	// batch from one request. Each ingest fans out to 5-6 downstream calls,
 	// each sync-persisting to PostgreSQL and Kafka; on a 4-CPU single-node demo
@@ -138,6 +147,8 @@ type launchPlan struct {
 	WaitTimeoutMS  int
 	BatchSize      int
 	RetryMode      string
+	DataProfile    string
+	SelectorHint   string
 	TenantID       string
 }
 
@@ -288,6 +299,39 @@ func parseLaunchPlan(r *http.Request) (launchPlan, int, string) {
 	} else if retryMode != "" {
 		return launchPlan{}, http.StatusBadRequest, "retry_mode is only valid for the resilience flow"
 	}
+	// data_profile / selector_hint are the input to the capability selector on
+	// the info route. They are carried in the business body so every hop and
+	// the trace can see why one processor was chosen.
+	dataProfile := strings.ToLower(strings.TrimSpace(req.DataProfile))
+	if dataProfile != "" {
+		valid := false
+		for _, p := range LaunchDataProfiles {
+			if dataProfile == p {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return launchPlan{}, http.StatusBadRequest, "data_profile must be one of: " + strings.Join(LaunchDataProfiles, ", ")
+		}
+		if flow != "info" {
+			return launchPlan{}, http.StatusBadRequest, "data_profile is only valid for the info flow"
+		}
+	}
+	selectorHint := strings.TrimSpace(req.SelectorHint)
+	if selectorHint != "" {
+		if flow != "info" {
+			return launchPlan{}, http.StatusBadRequest, "selector_hint is only valid for the info flow"
+		}
+		if len(selectorHint) > maxSelectorHintLen {
+			return launchPlan{}, http.StatusBadRequest, "selector_hint is too long"
+		}
+		for _, ch := range selectorHint {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.') {
+				return launchPlan{}, http.StatusBadRequest, "selector_hint contains unsupported characters"
+			}
+		}
+	}
 	requestID := strings.TrimSpace(req.RequestID)
 	if requestID != "" {
 		if len(requestID) > 128 {
@@ -319,6 +363,8 @@ func parseLaunchPlan(r *http.Request) (launchPlan, int, string) {
 		WaitTimeoutMS:  waitTimeoutMS,
 		BatchSize:      batchSize,
 		RetryMode:      retryMode,
+		DataProfile:    dataProfile,
+		SelectorHint:   selectorHint,
 		TenantID:       strings.TrimSpace(r.Header.Get("X-SigilFlow-Tenant")),
 	}, http.StatusOK, ""
 }
@@ -376,6 +422,12 @@ func startLaunchBatch(plan launchPlan) <-chan launchResult {
 			if plan.TimerDelayMS > 0 {
 				body["timer_delay_ms"] = plan.TimerDelayMS
 				body["timer_cancel_ms"] = plan.TimerCancelMS
+			}
+			if plan.DataProfile != "" {
+				body["data_profile"] = plan.DataProfile
+			}
+			if plan.SelectorHint != "" {
+				body["selector_hint"] = plan.SelectorHint
 			}
 			applySampleFlowBody(body, plan, i)
 			payload, _ := json.Marshal(body)
@@ -457,6 +509,8 @@ func launchSummary(plan launchPlan, collected []launchResult) map[string]any {
 		"wait_timeout_ms":  plan.WaitTimeoutMS,
 		"batch_size":       plan.BatchSize,
 		"retry_mode":       plan.RetryMode,
+		"data_profile":     plan.DataProfile,
+		"selector_hint":    plan.SelectorHint,
 	}
 }
 
@@ -518,6 +572,8 @@ func deduplicatedLaunchSummary(plan launchPlan, taskIDs []string) map[string]any
 		"wait_timeout_ms":  plan.WaitTimeoutMS,
 		"batch_size":       plan.BatchSize,
 		"retry_mode":       plan.RetryMode,
+		"data_profile":     plan.DataProfile,
+		"selector_hint":    plan.SelectorHint,
 	}
 }
 
@@ -836,9 +892,9 @@ func (s *HTTPServer) deleteTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted":  deleted,
-		"durable":  s.pg != nil,
-		"taskids":  ids,
+		"deleted": deleted,
+		"durable": s.pg != nil,
+		"taskids": ids,
 	})
 }
 

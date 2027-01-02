@@ -5,6 +5,7 @@ package flowagent
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,10 +41,42 @@ type ProxyMetrics struct {
 	collectorErrors uint64
 	sinkErrors      uint64
 	recordErrors    uint64
+	decisions       map[string]uint64 // key: tag \x00 chosen \x00 source
+	fallbacks       map[string]uint64 // key: tag
 }
 
 func NewProxyMetrics() *ProxyMetrics {
-	return &ProxyMetrics{routes: make(map[string]*routeMetric)}
+	return &ProxyMetrics{
+		routes:    make(map[string]*routeMetric),
+		decisions: make(map[string]uint64),
+		fallbacks: make(map[string]uint64),
+	}
+}
+
+// IncSelectorDecision records one accepted dispatch decision.
+func (m *ProxyMetrics) IncSelectorDecision(tag, chosen, source string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.decisions == nil {
+		m.decisions = map[string]uint64{}
+	}
+	m.decisions[tag+"\x00"+chosen+"\x00"+source]++
+	m.mu.Unlock()
+}
+
+// IncSelectorFallback records a decision that was rejected or unavailable.
+func (m *ProxyMetrics) IncSelectorFallback(tag string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.fallbacks == nil {
+		m.fallbacks = map[string]uint64{}
+	}
+	m.fallbacks[tag]++
+	m.mu.Unlock()
 }
 
 func (m *ProxyMetrics) route(tag, target string) *routeMetric {
@@ -167,6 +200,31 @@ func (m *ProxyMetrics) Prometheus() string {
 	}
 	for _, c := range counters {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", c.name, c.help, c.name, c.name, c.val)
+	}
+	b.WriteString("# HELP sigilflow_selector_decisions_total Analysis-driven dispatch decisions by tag, capability and source.\n")
+	b.WriteString("# TYPE sigilflow_selector_decisions_total counter\n")
+	decKeys := make([]string, 0, len(m.decisions))
+	for k := range m.decisions {
+		decKeys = append(decKeys, k)
+	}
+	sort.Strings(decKeys)
+	for _, k := range decKeys {
+		parts := strings.SplitN(k, "\x00", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		fmt.Fprintf(&b, "sigilflow_selector_decisions_total{tag=%q,capability=%q,source=%q} %d\n",
+			promLabel(parts[0]), promLabel(parts[1]), promLabel(parts[2]), m.decisions[k])
+	}
+	b.WriteString("# HELP sigilflow_selector_fallbacks_total Dispatch decisions rejected or unavailable, served by the deterministic selector.\n")
+	b.WriteString("# TYPE sigilflow_selector_fallbacks_total counter\n")
+	fbKeys := make([]string, 0, len(m.fallbacks))
+	for k := range m.fallbacks {
+		fbKeys = append(fbKeys, k)
+	}
+	sort.Strings(fbKeys)
+	for _, k := range fbKeys {
+		fmt.Fprintf(&b, "sigilflow_selector_fallbacks_total{tag=%q} %d\n", promLabel(k), m.fallbacks[k])
 	}
 	return b.String()
 }

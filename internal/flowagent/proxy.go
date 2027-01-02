@@ -164,6 +164,8 @@ func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suf
 
 	rawBody, truncated := readCappedBody(r.Body)
 	headers := headerMap(r.Header)
+	// A caller must not be able to forge a dispatch decision.
+	sanitizeDecisionHeaders(headers)
 	bodyFields := p.agent.getBodyFields()
 	for _, field := range bodyFields {
 		key := BodyHeaderPrefix + field
@@ -171,6 +173,19 @@ func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suf
 		if v := extractBodyField(rawBody, field); v != "" {
 			headers[key] = v
 		}
+	}
+	// Resolve the target before reporting so the dispatch decision becomes part
+	// of the trace event. The analysis-driven Selector only ranks capabilities;
+	// the physical service:port still comes from this route table.
+	target, decision, err := p.agent.selectTarget(route, headers, rawBody,
+		func(t Target) bool { return p.agent.isTargetHealthy(targetHealthKey(tag, t)) })
+	var forwardedDecision map[string]string
+	if decision != nil {
+		forwardedDecision = decisionHeaders(*decision)
+		for k, v := range forwardedDecision {
+			headers[k] = v
+		}
+		log.Printf("selector tag=%s contract=%s %s", tag, route.Selector.Contract, formatDecision(decision))
 	}
 	// Apply header/body redaction only to the captured telemetry; the forwarded
 	// request keeps the exact original payload.
@@ -191,14 +206,6 @@ func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suf
 		Timestamp:     time.Now(),
 	}
 	p.report(event)
-
-	target, err := pickTarget(route, headers, func(t Target) bool { return p.agent.isTargetHealthy(targetHealthKey(tag, t)) })
-	if errors.Is(err, errAllTargetsUnhealthy) {
-		// Fail open when every target is temporarily quarantined: availability
-		// beats strict health exclusion during a full upstream outage.
-		p.agent.proxyMetrics().IncAllUnhealthy()
-		target, err = pickTarget(route, headers, nil)
-	}
 	if err != nil {
 		p.agent.proxyMetrics().IncRouteMiss()
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -241,9 +248,11 @@ func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suf
 		}
 		for k, values := range r.Header {
 			lower := strings.ToLower(k)
-			// Never trust client-supplied body-derived headers or the incoming tag;
-			// only the proxy's own route match may populate these namespaces.
-			if strings.HasPrefix(lower, BodyHeaderPrefix) || lower == "x-flow-tag" {
+			// Never trust client-supplied body-derived headers, decision headers
+			// or the incoming tag; only the proxy's own route match may populate
+			// these namespaces.
+			if strings.HasPrefix(lower, BodyHeaderPrefix) || strings.HasPrefix(lower, decisionHeaderPrefix) ||
+				lower == "x-flow-tag" || lower == SelectorHintHeader {
 				continue
 			}
 			for _, v := range values {
@@ -254,6 +263,9 @@ func (p *proxyRuntime) serveTag(w http.ResponseWriter, r *http.Request, tag, suf
 			if strings.HasPrefix(k, BodyHeaderPrefix) {
 				outReq.Header.Set(k, v)
 			}
+		}
+		for k, v := range forwardedDecision {
+			outReq.Header.Set(k, v)
 		}
 		outReq.Header.Set("x-flow-tag", tag)
 		outReq.Host = dst.Host
