@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -659,6 +660,11 @@ func TestRegistryPageBindsTagsToProducer(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`id="tagProducer"`, `id="tagSlot"`, `id="tagFlow"`,
+		`id="tagContract"`, `id="tagMinConfidence"`, `id="tagFallback"`,
+		`id="handlersDialog"`, `id="handlerForm"`, `id="handlerService"`, `id="handlerInterface"`,
+		`function renderHandlers()`, `function openHandlers(tagId)`, `function openHandler(id)`,
+		`handlers:normalizeHandlers(t.handlers)`,
+		` has handlers but no data contract`,
 		"/api/v1/registry/slots", "Tag name already exists",
 		"This service slot/flow already has a tag", "Service name already exists",
 		"Service address already exists", "This interface already exists for the service",
@@ -683,6 +689,7 @@ func TestDesignPagePreservesRegistryTagBindings(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`producer:t.producer||""`, `slot:t.slot||""`, `flow:t.flow||"*"`,
+		`handlers:normalizeHandlers(t.handlers)`,
 		`_graph:c._graph,_flows:c._flows`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1736,15 +1743,16 @@ func TestDesignPageShowsDispatchCandidates(t *testing.T) {
 	NewHTTPServer(testStore(t)).Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/design.html", nil))
 	body := w.Body.String()
 	for _, want := range []string{
-		`function buildDispatchViews(routes)`,
+		`function buildDispatchViews(catalog)`,
 		`function dispatchOverlay()`,
 		`function renderDispatchPanel(nodeId)`,
 		`DISPATCH · ${cands.length} candidates`,
 		`class="node cand`,
 		`class="edge cand`,
-		`if(pol)route.selector=pol`,
-		`state.dispatch=buildDispatchViews(routes)`,
+		`if(hs.length)route.selector=`,
+		`state.dispatch=buildDispatchViews(state.catalog)`,
 		`Read-only candidate view`,
+		`Read-only candidate view from the ${esc(CATALOG_KEY)} Registry handlers`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/design.html is missing dispatch view UI %q", want)
@@ -1766,6 +1774,124 @@ func TestLaunchPageHasDispatchControls(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/launch.html is missing dispatch control %q", want)
+		}
+	}
+}
+
+// The Registry (catalog-k8s) is the authority for which service interfaces can
+// handle a tag. routes-k8s must be a faithful compilation of that declaration.
+func TestSeedRegistryHandlersCompileToRoutes(t *testing.T) {
+	raw, err := os.ReadFile("../../demo/configs/k8s/configcenter-seed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seed map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &seed); err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Tags     []map[string]any `json:"tags"`
+		Services []struct {
+			ID         string `json:"id"`
+			Address    string `json:"address"`
+			Port       int    `json:"port"`
+			Interfaces []struct {
+				ID   string `json:"id"`
+				Path string `json:"path"`
+			} `json:"interfaces"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(seed["catalog-k8s"], &catalog); err != nil {
+		t.Fatal(err)
+	}
+	var routes []struct {
+		Tag     string `json:"tag"`
+		Targets []struct {
+			Service    string `json:"service"`
+			Rewrite    string `json:"rewrite"`
+			Capability string `json:"capability"`
+		} `json:"targets"`
+		Selector *struct {
+			Contract     string `json:"contract"`
+			Capabilities []struct {
+				ID string `json:"id"`
+			} `json:"capabilities"`
+		} `json:"selector"`
+	}
+	if err := json.Unmarshal(seed["routes-k8s"], &routes); err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	for _, tag := range catalog.Tags {
+		if tag["name"] == "info" {
+			info = tag
+		}
+	}
+	if info == nil {
+		t.Fatal("catalog-k8s has no info tag")
+	}
+	handlers, ok := info["handlers"].([]any)
+	if !ok || len(handlers) != 3 {
+		t.Fatalf("info tag handlers = %v, want 3", info["handlers"])
+	}
+	if got := info["contract"]; got != "info.raw.v1" {
+		t.Errorf("info contract = %v", got)
+	}
+	byID := map[string]struct{ addr, iface string }{}
+	for _, s := range catalog.Services {
+		for _, i := range s.Interfaces {
+			byID[s.ID+"|"+i.ID] = struct{ addr, iface string }{s.Address, i.Path}
+		}
+	}
+	want := map[string]struct{ addr, path string }{}
+	for _, h := range handlers {
+		m := h.(map[string]any)
+		capability, _ := m["capability"].(string)
+		key := fmt.Sprint(m["serviceId"], "|", m["interfaceId"])
+		bound, ok := byID[key]
+		if !ok {
+			t.Errorf("handler %s references unregistered service/interface %s", capability, key)
+			continue
+		}
+		want[capability] = struct{ addr, path string }{bound.addr, bound.iface}
+	}
+	var route *struct {
+		Tag     string `json:"tag"`
+		Targets []struct {
+			Service    string `json:"service"`
+			Rewrite    string `json:"rewrite"`
+			Capability string `json:"capability"`
+		} `json:"targets"`
+		Selector *struct {
+			Contract     string `json:"contract"`
+			Capabilities []struct {
+				ID string `json:"id"`
+			} `json:"capabilities"`
+		} `json:"selector"`
+	}
+	for i := range routes {
+		if routes[i].Tag == "info" {
+			route = &routes[i]
+		}
+	}
+	if route == nil || route.Selector == nil {
+		t.Fatal("routes-k8s info route has no selector")
+	}
+	if route.Selector.Contract != info["contract"] {
+		t.Errorf("route contract = %q, registry = %v", route.Selector.Contract, info["contract"])
+	}
+	if len(route.Selector.Capabilities) != len(handlers) || len(route.Targets) != len(handlers) {
+		t.Fatalf("compiled capabilities=%d targets=%d, registry handlers=%d",
+			len(route.Selector.Capabilities), len(route.Targets), len(handlers))
+	}
+	for _, t2 := range route.Targets {
+		w, ok := want[t2.Capability]
+		if !ok {
+			t.Errorf("route target capability %q is not declared in the Registry", t2.Capability)
+			continue
+		}
+		if t2.Service != w.addr || t2.Rewrite != w.path {
+			t.Errorf("capability %s: route %s%s, registry %s%s", t2.Capability, t2.Service, t2.Rewrite, w.addr, w.path)
 		}
 	}
 }

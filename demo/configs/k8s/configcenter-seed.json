@@ -872,7 +872,53 @@
         "name": "info",
         "slot": "ingest",
         "producer": "svc-ingestion",
-        "description": "Ingestion emits to the Info Algorithm"
+        "description": "Ingestion emits to the Info Algorithm",
+        "contract": "info.raw.v1",
+        "min_confidence": 0.55,
+        "fallback": "weight",
+        "handlers": [
+          {
+            "id": "handler-info-baseline",
+            "serviceId": "svc-info-algorithm",
+            "interfaceId": "if-info-algorithm-processInfo",
+            "capability": "baseline",
+            "label": "Info Algorithm · Baseline",
+            "strengths": [
+              "balanced"
+            ],
+            "quality": 0.8,
+            "latency_ms": 40,
+            "cost": 1.0
+          },
+          {
+            "id": "handler-info-precision",
+            "serviceId": "svc-info-ml",
+            "interfaceId": "if-info-ml-processInfo",
+            "capability": "precision",
+            "label": "Info Algorithm · ML",
+            "strengths": [
+              "precision"
+            ],
+            "quality": 0.92,
+            "latency_ms": 120,
+            "cost": 2.5
+          },
+          {
+            "id": "handler-info-realtime",
+            "serviceId": "svc-info-rules",
+            "interfaceId": "if-info-rules-processInfo",
+            "capability": "realtime",
+            "label": "Info Algorithm · Rules",
+            "strengths": [
+              "realtime",
+              "low-latency",
+              "bulk"
+            ],
+            "quality": 0.72,
+            "latency_ms": 15,
+            "cost": 0.4
+          }
+        ]
       },
       {
         "id": "tag-infoInfo",

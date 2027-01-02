@@ -357,16 +357,42 @@ Conditional routing is a **stateless per-request decision** — it only looks at
 
 `match` conditions are deterministic rules: every branch has to be enumerated in
 the route table. When the best processor of a data type is **not known in
-advance** — for example chosen by an LLM-like analysis — `routes-k8s` supports a
-`selector` block instead. The `info` tag in the Kubernetes demo is the working
-example: one data contract (`info.raw.v1`), three registered capabilities that
-can handle the same raw data.
+advance** — for example chosen by an LLM-like analysis — the **Registry**
+declares which service interfaces can handle a tag. `catalog-k8s` is the
+authority: each tag may carry a `contract`, a selector policy and a `handlers`
+list that binds a capability to a registered service + REST interface.
+`routes-k8s` is only the compiled, Pod-local routing table produced from it by
+`/design`'s `generateRoutes()`. The `info` tag in the Kubernetes demo is the
+working example: one data contract (`info.raw.v1`), three registered
+capabilities that can handle the same raw data.
 
 | capability | service | strengths | quality | latency | cost |
 |---|---|---|---|---|---|
 | `baseline` | `info-service` | balanced | 0.80 | 40ms | 1.0 |
 | `precision` | `info-ml-service` | precision | 0.92 | 120ms | 2.5 |
 | `realtime` | `info-rules-service` | realtime, low-latency, bulk | 0.72 | 15ms | 0.4 |
+
+Registry declaration (`catalog-k8s`, editable from `/registry` → Tags → Handlers):
+
+```json
+{
+  "id": "tag-info", "name": "info", "producer": "svc-ingestion", "slot": "ingest",
+  "contract": "info.raw.v1", "min_confidence": 0.55, "fallback": "weight",
+  "handlers": [
+    { "serviceId": "svc-info-algorithm", "interfaceId": "if-info-algorithm-processInfo",
+      "capability": "baseline", "label": "Info Algorithm · Baseline",
+      "strengths": ["balanced"], "quality": 0.8, "latency_ms": 40, "cost": 1.0 },
+    { "serviceId": "svc-info-ml", "interfaceId": "if-info-ml-processInfo",
+      "capability": "precision", "label": "Info Algorithm · ML",
+      "strengths": ["precision"], "quality": 0.92, "latency_ms": 120, "cost": 2.5 },
+    { "serviceId": "svc-info-rules", "interfaceId": "if-info-rules-processInfo",
+      "capability": "realtime", "label": "Info Algorithm · Rules",
+      "strengths": ["realtime", "low-latency", "bulk"], "quality": 0.72, "latency_ms": 15, "cost": 0.4 }
+  ]
+}
+```
+
+Compiled route (`routes-k8s`, consumed by each `flow-agent`):
 
 ```json
 {
@@ -405,11 +431,12 @@ The bounded design that keeps this safe:
   `x-flow-decision-chosen` so `target_service` names the processor that really
   ran. Client-supplied decision headers are stripped before selection.
 - **Flowchart.** `/design` renders a `DISPATCH · N candidates` chip on the
-  orchestration node and dashed, read-only candidate boxes derived from the live
-  route config, plus the policy in the Inspector. Candidates come from the
+  orchestration node and dashed, read-only candidate boxes derived from the
+  Registry handlers, plus the policy in the Inspector. Candidates come from the
   capability registry, not from dragging boxes: adding a processor requires no
-  graph edit. `generateRoutes()` preserves `selector` and the candidate targets
-  on Save and Deploy.
+  graph edit. `generateRoutes()` compiles the handlers into `selector.capabilities`
+  and the `capability`-tagged targets on Save and Deploy; the design page reads
+  only `catalog-k8s` for planning.
 - **Test Launch.** `/launch` exposes **Data profile** and **Analysis hint** for
   the info flow. `data_profile` / `selector_hint` travel in the business body,
   are visible on every hop and are echoed in the launch summary.
@@ -436,7 +463,7 @@ The config center **does not participate in flow orchestration**: it only provid
 
 The boundary between delivery and configuration: **hop delivery is per-Pod** (each Pod's flow-agent routes locally), while **flowchart and routes are a single shared config source**. The config center is that shared data source, but it makes no scheduling decisions — the workflow engine owns workflow state and engine-driven steps.
 
-In the shipped deployment, `demo/k8s/nacos.yaml` runs Nacos standalone; all engine and demo containers set `CONFIG_CENTER_BACKEND=nacos` and point `CONFIG_CENTER_URL` at `http://nacos.default.svc.cluster.local:8848/nacos`. Twelve dataIds are in use: nine demo policy keys (`listen`, `info`, `algorithm`, `fusion`, `info-assessment`, `branch`, `review`, `dispatch`, `node-modes`), `routes-k8s`, `catalog-k8s` (written by the `/design` and `/registry` pages) and the local `routes` alias. `routes-k8s` holds the routing table; `catalog-k8s` is the single authority for services, interfaces and output tags.
+In the shipped deployment, `demo/k8s/nacos.yaml` runs Nacos standalone; all engine and demo containers set `CONFIG_CENTER_BACKEND=nacos` and point `CONFIG_CENTER_URL` at `http://nacos.default.svc.cluster.local:8848/nacos`. Twelve dataIds are in use: nine demo policy keys (`listen`, `info`, `algorithm`, `fusion`, `info-assessment`, `branch`, `review`, `dispatch`, `node-modes`), `routes-k8s`, `catalog-k8s` (written by the `/design` and `/registry` pages) and the local `routes` alias. `routes-k8s` holds the compiled routing table consumed by the Pod-local agents; `catalog-k8s` is the single authority for services, interfaces, output tags and the tag handlers/capabilities that `routes-k8s` is compiled from.
 
 **Pluggable Backends**
 
